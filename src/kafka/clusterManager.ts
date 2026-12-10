@@ -1463,7 +1463,7 @@ export class ClusterManager implements vscode.Disposable {
     const format = request.format ?? DEFAULT_FORMAT;
     const registry = await this.registryFor(cluster, format);
     const { consumer, groupId } = await this.temporaryConsumer(cluster, "history");
-    const pending = new Map(ranges.map((r) => [r.partition, r]));
+    const pending = new Map(ranges.map((r) => [r.partition, { ...r }]));
     const collected: ConsumedMessage[] = [];
     let scanned = 0;
     let truncated = false;
@@ -1484,7 +1484,20 @@ export class ClusterManager implements vscode.Disposable {
       await cleanupDone;
     });
     const cancel = token?.onCancellationRequested(() => finish(true));
-    const timeout = setTimeout(() => finish(true), query ? 60_000 : 15_000);
+    const timeout = setTimeout(() => finish(true), query ? 60_000 : 25_000);
+    // Re-apply seeks after every GROUP_JOIN (initial join and any rebalance) because
+    // KafkaJS creates a fresh OffsetManager on join and pops queued seeks on fetch.
+    const removeJoinListener =
+      typeof consumer.on === "function" && consumer.events?.GROUP_JOIN
+        ? consumer.on(consumer.events.GROUP_JOIN, () => {
+            if (settled) {
+              return;
+            }
+            for (const r of pending.values()) {
+              consumer.seek({ topic, partition: r.partition, offset: r.from.toString() });
+            }
+          })
+        : undefined;
 
     try {
       await consumer.connect();
@@ -1517,11 +1530,14 @@ export class ClusterManager implements vscode.Disposable {
               }
             }
             // lastOffset() also counts compacted gaps and transaction markers.
-            if (BigInt(batch.lastOffset()) + 1n >= range.to) {
+            const nextOffset = BigInt(batch.lastOffset()) + 1n;
+            if (nextOffset >= range.to) {
               pending.delete(batch.partition);
               if (pending.size === 0) {
                 finish(false);
               }
+            } else if (nextOffset > range.from) {
+              range.from = nextOffset;
             }
             onProgress?.(scanned, collected.length);
           },
@@ -1530,12 +1546,15 @@ export class ClusterManager implements vscode.Disposable {
           this.log(`Browse of "${topic}" stopped: ${describeError(error)}`);
           finish(true);
         });
-      for (const r of ranges) {
+      for (const r of pending.values()) {
         consumer.seek({ topic, partition: r.partition, offset: r.from.toString() });
       }
       await done;
     } finally {
       clearTimeout(timeout);
+      if (typeof removeJoinListener === "function") {
+        removeJoinListener();
+      }
       cancel?.dispose();
       untrack();
       try {
