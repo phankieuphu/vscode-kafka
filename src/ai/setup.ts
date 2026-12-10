@@ -201,12 +201,19 @@ export async function showAiSetup(state: vscode.Memento): Promise<void> {
   picker.matchOnDetail = true;
 
   let generation = 0;
+  let disposed = false;
   const refresh = async () => {
+    if (disposed) {
+      return;
+    }
     const current = ++generation;
     const settings = getAiSettings();
     const view: SetupState = { trusted: vscode.workspace.isTrusted, settings, consented: hasAiConsent(state) };
     const active = picker.activeItems[0]?.action;
     const show = () => {
+      if (disposed) {
+        return;
+      }
       picker.items = setupItems(view);
       picker.activeItems = picker.items.filter((i) => i.action === active);
     };
@@ -217,7 +224,7 @@ export async function showAiSetup(state: vscode.Memento): Promise<void> {
     }
     picker.busy = true;
     const resolved = await resolveProvider(settings);
-    if (current !== generation) {
+    if (disposed || current !== generation) {
       return;
     }
     view.provider = "problem" in resolved ? getProvider(settings.provider) : resolved.provider;
@@ -225,7 +232,7 @@ export async function showAiSetup(state: vscode.Memento): Promise<void> {
       view.credential = await credentialState(view.provider);
     }
     const choice = "problem" in resolved ? resolved : await selectModel(settings);
-    if (current !== generation) {
+    if (disposed || current !== generation) {
       return;
     }
     view.model = "model" in choice ? { name: `${choice.model.name}` } : choice;
@@ -235,7 +242,11 @@ export async function showAiSetup(state: vscode.Memento): Promise<void> {
 
   const run = (task: () => Thenable<unknown> | Promise<unknown>, reopen = true) => {
     picker.hide();
-    void Promise.resolve(task()).then(() => (reopen ? showAiSetup(state) : undefined));
+    void Promise.resolve(task())
+      .then(() => (reopen ? showAiSetup(state) : undefined))
+      .catch((error) => {
+        vscode.window.showErrorMessage(`Kafka AI setup failed: ${error instanceof Error ? error.message : String(error)}`);
+      });
   };
 
   const subscriptions = [
@@ -293,6 +304,7 @@ export async function showAiSetup(state: vscode.Memento): Promise<void> {
       void refresh();
     }),
     picker.onDidHide(() => {
+      disposed = true;
       subscriptions.forEach((s) => s.dispose());
       picker.dispose();
     }),
@@ -438,7 +450,9 @@ export async function promptApiKey(provider: ProviderInfo): Promise<boolean> {
       input.enabled = false;
       input.validationMessage = undefined;
       try {
-        await listHttpModels(provider, getAiSettings().baseUrl, input.value.trim(), NEVER_CANCELLED);
+        const settings = getAiSettings();
+        const baseUrl = settings.provider === provider.id || provider.needsBaseUrl ? settings.baseUrl : "";
+        await listHttpModels(provider, baseUrl, input.value.trim(), NEVER_CANCELLED);
       } catch (error) {
         input.busy = false;
         input.enabled = true;

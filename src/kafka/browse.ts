@@ -105,7 +105,7 @@ export function widenForSearch(
   });
 }
 
-/** Case-insensitive substring match on key, value and header values. */
+/** Case-insensitive substring match on key, value, header names and header values. */
 export function matchesSearch(
   query: string,
   message: { key: string | null; value: string | null; headers: Record<string, string> },
@@ -114,7 +114,10 @@ export function matchesSearch(
   if (!q) {
     return true;
   }
-  return [message.key, message.value, ...Object.values(message.headers)].some(
-    (text) => text !== null && text.toLowerCase().includes(q),
-  );
+  return [
+    message.key,
+    message.value,
+    ...Object.keys(message.headers),
+    ...Object.values(message.headers),
+  ].some((text) => text !== null && text.toLowerCase().includes(q));
 }

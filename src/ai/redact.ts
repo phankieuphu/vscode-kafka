@@ -10,6 +10,8 @@ export interface RedactOptions {
   secrets?: string[];
   /** Hostnames to replace with `host-1`, `host-2`… (when `kafka.ai.maskHosts` is on). */
   hosts?: string[];
+  /** Also mask discovered broker host:port values and IPv4 clientHost addresses. */
+  maskExtraHosts?: boolean;
 }
 
 /** Value after `key=`/`key:` — a quoted string, or up to the next separator. */
@@ -75,10 +77,32 @@ export function redact(text: string, options: RedactOptions = {}): string {
   const hosts = [...new Set((options.hosts ?? []).map((h) => h.toLowerCase()).filter(Boolean))];
   // Number in first-seen order, but replace longest first so `b-1.x.com` isn't cut by `x.com`.
   const placeholders = new Map(hosts.map((h, i) => [h, `host-${i + 1}`]));
+  let nextHost = hosts.length + 1;
+  const placeholderFor = (raw: string): string => {
+    const key = raw.toLowerCase();
+    let p = placeholders.get(key);
+    if (!p) {
+      p = `host-${nextHost++}`;
+      placeholders.set(key, p);
+    }
+    return p;
+  };
   for (const host of [...hosts].sort((a, b) => b.length - a.length)) {
     out = out.replace(
       new RegExp(String.raw`(?<![\w.-])${escapeRegExp(host)}(?![\w-]|\.\w)`, "gi"),
       placeholders.get(host)!,
+    );
+  }
+  if (options.maskExtraHosts) {
+    // Mask advertised broker hostnames (host.domain:port) not in bootstrap config.
+    out = out.replace(
+      /(?<![\w.-])([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+)(:\d{2,5})\b/gi,
+      (_, host: string, port: string) => `${placeholderFor(host)}${port}`,
+    );
+    // Mask IPv4 addresses (e.g. consumer clientHost /10.0.1.5 or broker IPs).
+    out = out.replace(
+      /(?<![\d.])((?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3})(?![\d.])/g,
+      (_, ip: string) => placeholderFor(ip),
     );
   }
   return out;
@@ -124,6 +148,7 @@ export function redactionFor(
       (v): v is string => typeof v === "string",
     ),
     hosts: maskHosts ? clusters.flatMap(clusterHosts) : undefined,
+    maskExtraHosts: maskHosts,
   };
 }
 

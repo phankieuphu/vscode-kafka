@@ -7,6 +7,7 @@ import { AiChatPanel } from '../panels/aiChatPanel';
 import { BrokerPanel } from '../panels/brokerPanel';
 import { DashboardPanel } from '../panels/dashboardPanel';
 import { GroupPanel } from '../panels/groupPanel';
+import { SchemaRegistryPanel } from '../panels/schemaRegistryPanel';
 import { TopicPanel } from '../panels/topicPanel';
 
 type PanelHost = { panels: Map<string, { panel: { webview: { html: string }; dispose(): void } }> };
@@ -16,7 +17,7 @@ type PanelHost = { panels: Map<string, { panel: { webview: { html: string }; dis
  * as a dead panel. Render each panel and compile its script.
  */
 suite('Webview panels', () => {
-	const cluster: ClusterConfig = { id: 'panel-test', name: 'Panels <&> "test"', brokers: ['localhost:1'] };
+	const cluster: ClusterConfig = { id: 'panel-test', name: 'Panels <&> "test"', brokers: ['localhost:1'], schemaRegistry: { url: 'http://localhost:8081' } };
 	let manager: ClusterManager;
 
 	setup(() => {
@@ -24,7 +25,7 @@ suite('Webview panels', () => {
 	});
 
 	teardown(() => {
-		for (const host of [TopicPanel, GroupPanel, DashboardPanel, BrokerPanel, AclPanel, AiChatPanel] as unknown as PanelHost[]) {
+		for (const host of [TopicPanel, GroupPanel, DashboardPanel, BrokerPanel, AclPanel, SchemaRegistryPanel, AiChatPanel] as unknown as PanelHost[]) {
 			for (const p of [...host.panels.values()]) {
 				p.panel.dispose();
 			}
@@ -38,6 +39,7 @@ suite('Webview panels', () => {
 		['dashboard', () => DashboardPanel.createOrShow(manager, cluster), DashboardPanel, cluster.id],
 		['broker', () => BrokerPanel.createOrShow(manager, cluster, 1), BrokerPanel, `${cluster.id}:1`],
 		['ACL', () => AclPanel.createOrShow(manager, cluster), AclPanel, cluster.id],
+		['Schema Registry', () => SchemaRegistryPanel.createOrShow(manager, cluster), SchemaRegistryPanel, cluster.id],
 	];
 
 	for (const [name, open, host, key] of cases) {

@@ -40,6 +40,9 @@ export function openAiBody(model: string, request: AiRequest): Record<string, un
     messages: [{ role: "system", content: request.system }, ...request.messages.flatMap(toOpenAi)],
     stream: true,
   };
+  if (request.maxOutputTokens !== undefined) {
+    body.max_tokens = request.maxOutputTokens;
+  }
   if (request.tools?.length) {
     body.tools = request.tools.map((t) => ({
       type: "function",
@@ -88,7 +91,12 @@ export class OpenAiStreamDecoder {
       events.push({ type: "text", text: delta.content });
     }
     for (const call of delta?.tool_calls ?? []) {
-      const index = typeof call.index === "number" ? call.index : this.calls.size;
+      const index =
+        typeof call.index === "number"
+          ? call.index
+          : call.id || call.function?.name || this.calls.size === 0
+            ? this.calls.size
+            : this.calls.size - 1;
       const current = this.calls.get(index) ?? { id: "", name: "", args: "" };
       current.id ||= call.id ?? "";
       current.name ||= call.function?.name ?? "";
@@ -104,6 +112,9 @@ export class OpenAiStreamDecoder {
   flush(): AiStreamEvent[] {
     const events: AiStreamEvent[] = [];
     for (const [index, call] of [...this.calls].sort((a, b) => a[0] - b[0])) {
+      if (!call.name) {
+        continue;
+      }
       let input: Record<string, unknown> = {};
       try {
         input = call.args ? JSON.parse(call.args) : {};

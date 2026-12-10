@@ -144,6 +144,9 @@ export class ClusterManager implements vscode.Disposable {
   readonly onDidChangeClusters = this._onDidChangeClusters.event;
 
   private readonly producers = new Map<string, Promise<Producer>>();
+  private readonly connecting = new Map<string, Promise<void>>();
+  private readonly connectGen = new Map<string, number>();
+  private configQueue: Promise<void> = Promise.resolve();
 
   private readonly _onDidLoseConnection =
     new vscode.EventEmitter<ClusterConfig>();
@@ -154,7 +157,10 @@ export class ClusterManager implements vscode.Disposable {
     this.configListeners = [
       vscode.workspace.onDidChangeConfiguration((e) => {
         if (e.affectsConfiguration(`${CONFIG_SECTION}.${CONFIG_CLUSTERS_KEY}`)) {
-          void this.applyConfigChanges();
+          this.configQueue = this.configQueue.then(
+            () => this.applyConfigChanges(),
+            () => this.applyConfigChanges(),
+          );
         }
       }),
       // Workspace clusters are ignored until the workspace is trusted.
@@ -195,6 +201,7 @@ export class ClusterManager implements vscode.Disposable {
 
   /** Drops every trace of a cluster that no longer exists in settings. */
   private async forget(id: string): Promise<void> {
+    this.connectGen.set(id, (this.connectGen.get(id) ?? 0) + 1);
     await this.dropClient(id);
     this.statuses.delete(id);
     this.lastErrors.delete(id);
@@ -303,6 +310,21 @@ export class ClusterManager implements vscode.Disposable {
     await this.storePassword(cluster, security.password);
     await this.writeClusters(source, (clusters) => [...clusters, cluster]);
     return cluster;
+  }
+
+  /** Replaces a cluster's bootstrap servers, reconnecting if it was connected. */
+  async updateClusterBrokers(id: string, brokers: string[]): Promise<ClusterConfig | undefined> {
+    const current = this.getCluster(id);
+    if (!current) {
+      return undefined;
+    }
+    const updated: ClusterConfig = { ...current, brokers };
+    const wasConnected = await this.dropClient(id);
+    await this.replaceCluster(updated);
+    if (wasConnected) {
+      await this.connect(updated);
+    }
+    return updated;
   }
 
   /** Replaces TLS/SASL settings (and optionally the password), reconnecting if the cluster was connected. */
@@ -489,30 +511,52 @@ export class ClusterManager implements vscode.Disposable {
     if (this.getStatus(cluster.id) === "connected") {
       return;
     }
-    this.setStatus(cluster.id, "connecting");
-    let admin: Admin | undefined;
-    try {
-      admin = (await this.getKafka(cluster, true)).admin({
-        retry: { retries: 2, initialRetryTime: 300, maxRetryTime: 2_000 },
-      });
-      await admin.connect();
-      // Cheap round-trip to confirm the brokers actually respond.
-      await admin.listTopics();
-      this.admins.set(cluster.id, this.guardAdmin(cluster, admin));
-      this.lastErrors.delete(cluster.id);
-      this.lastHints.delete(cluster.id);
-      this.lastChains.delete(cluster.id);
-      this.setStatus(cluster.id, "connected");
-    } catch (error) {
-      await admin?.disconnect().catch(() => undefined);
-      this.recordFailure(cluster, error, "Failed to connect to");
-      this.setStatus(cluster.id, "error");
-      throw error;
+    const existing = this.connecting.get(cluster.id);
+    if (existing) {
+      return existing;
     }
+    const gen = (this.connectGen.get(cluster.id) ?? 0) + 1;
+    this.connectGen.set(cluster.id, gen);
+    this.setStatus(cluster.id, "connecting");
+    const task = (async () => {
+      let admin: Admin | undefined;
+      try {
+        admin = (await this.getKafka(cluster, true)).admin({
+          retry: { retries: 2, initialRetryTime: 300, maxRetryTime: 2_000 },
+        });
+        await admin.connect();
+        // Cheap round-trip to confirm the brokers actually respond.
+        await admin.listTopics();
+        if (this.connectGen.get(cluster.id) !== gen) {
+          await admin.disconnect().catch(() => undefined);
+          return;
+        }
+        this.admins.set(cluster.id, this.guardAdmin(cluster, admin));
+        this.lastErrors.delete(cluster.id);
+        this.lastHints.delete(cluster.id);
+        this.lastChains.delete(cluster.id);
+        this.setStatus(cluster.id, "connected");
+      } catch (error) {
+        await admin?.disconnect().catch(() => undefined);
+        if (this.connectGen.get(cluster.id) === gen) {
+          this.recordFailure(cluster, error, "Failed to connect to");
+          this.setStatus(cluster.id, "error");
+        }
+        throw error;
+      } finally {
+        if (this.connectGen.get(cluster.id) === gen) {
+          this.connecting.delete(cluster.id);
+        }
+      }
+    })();
+    this.connecting.set(cluster.id, task);
+    return task;
   }
 
   /** Closes the admin client and stops every tail/browse running against the cluster. */
   async disconnect(id: string): Promise<void> {
+    this.connectGen.set(id, (this.connectGen.get(id) ?? 0) + 1);
+    this.connecting.delete(id);
     await this.stopConsumers(id);
     this.dropProducer(id);
     const admin = this.admins.get(id);
@@ -537,11 +581,11 @@ export class ClusterManager implements vscode.Disposable {
 
   // ---- Topics ---------------------------------------------------------------
 
-  async listTopics(cluster: ClusterConfig): Promise<TopicInfo[]> {
+  async listTopics(cluster: ClusterConfig, includeInternal = false): Promise<TopicInfo[]> {
     const admin = this.ensureAdmin(cluster);
     const { topics } = await admin.fetchTopicMetadata();
     return topics
-      .filter((t) => !t.name.startsWith("__"))
+      .filter((t) => includeInternal || !t.name.startsWith("__"))
       .map(toTopicInfo)
       .sort((a, b) => a.name.localeCompare(b.name));
   }
@@ -775,6 +819,51 @@ export class ClusterManager implements vscode.Disposable {
       .sort((a, b) => a.principal.localeCompare(b.principal) || a.resourceName.localeCompare(b.resourceName));
   }
 
+  async createAcl(cluster: ClusterConfig, entry: AclEntry): Promise<void> {
+    const admin = this.ensureAdmin(cluster);
+    const resourceType = (AclResourceTypes as Record<string, unknown>)[entry.resourceType] as AclResourceTypes;
+    const resourcePatternType = (ResourcePatternTypes as Record<string, unknown>)[entry.patternType] as ResourcePatternTypes;
+    const operation = (AclOperationTypes as Record<string, unknown>)[entry.operation] as AclOperationTypes;
+    const permissionType = (AclPermissionTypes as Record<string, unknown>)[entry.permission] as AclPermissionTypes;
+    if (resourceType === undefined || resourcePatternType === undefined || operation === undefined || permissionType === undefined) {
+      throw new Error("Invalid ACL type, pattern, operation, or permission.");
+    }
+    await admin.createAcls({
+      acl: [
+        {
+          resourceType,
+          resourceName: entry.resourceName,
+          resourcePatternType,
+          principal: entry.principal,
+          host: entry.host || "*",
+          operation,
+          permissionType,
+        },
+      ],
+    });
+  }
+
+  async deleteAcl(cluster: ClusterConfig, entry: AclEntry): Promise<void> {
+    const admin = this.ensureAdmin(cluster);
+    const resourceType = (AclResourceTypes as Record<string, unknown>)[entry.resourceType] as AclResourceTypes;
+    const resourcePatternType = (ResourcePatternTypes as Record<string, unknown>)[entry.patternType] as ResourcePatternTypes;
+    const operation = (AclOperationTypes as Record<string, unknown>)[entry.operation] as AclOperationTypes;
+    const permissionType = (AclPermissionTypes as Record<string, unknown>)[entry.permission] as AclPermissionTypes;
+    await admin.deleteAcls({
+      filters: [
+        {
+          resourceType: resourceType ?? AclResourceTypes.ANY,
+          resourceName: entry.resourceName,
+          resourcePatternType: resourcePatternType ?? ResourcePatternTypes.ANY,
+          principal: entry.principal,
+          host: entry.host,
+          operation: operation ?? AclOperationTypes.ANY,
+          permissionType: permissionType ?? AclPermissionTypes.ANY,
+        },
+      ],
+    });
+  }
+
   // ---- Consumer groups --------------------------------------------------------
 
   async listConsumerGroups(cluster: ClusterConfig): Promise<GroupOverview[]> {
@@ -901,18 +990,30 @@ export class ClusterManager implements vscode.Disposable {
     topic: string,
     fromBeginning: boolean,
   ): Promise<void> {
+    this.ensureAdmin(cluster);
     const consumer = (await this.getKafka(cluster)).consumer({ groupId });
+    let resolveDone = () => {};
+    const done = new Promise<void>((resolve) => (resolveDone = resolve));
+    const untrack = this.trackConsumer(cluster.id, async () => {
+      resolveDone();
+      await consumer.disconnect().catch(() => undefined);
+    });
+    const timer = setTimeout(resolveDone, 3000);
     try {
       await consumer.connect();
       await consumer.subscribe({ topic, fromBeginning });
-      const running = consumer.run({
-        eachMessage: async () => undefined,
+      await consumer.run({
+        autoCommit: false,
+        eachMessage: async ({ topic: t, partition, message }) => {
+          const nextOffset = (BigInt(message.offset) + 1n).toString();
+          await consumer.commitOffsets([{ topic: t, partition, offset: nextOffset }]).catch(() => undefined);
+          resolveDone();
+        },
       });
-      await Promise.race([
-        running,
-        new Promise((resolve) => setTimeout(resolve, 3000)),
-      ]);
+      await done;
     } finally {
+      clearTimeout(timer);
+      untrack();
       await consumer.disconnect().catch(() => undefined);
     }
   }
@@ -923,26 +1024,33 @@ export class ClusterManager implements vscode.Disposable {
   ): Promise<GroupOffsetEntry[]> {
     const admin = this.ensureAdmin(cluster);
     const topicOffsets = await admin.fetchOffsets({ groupId });
-    const entries: GroupOffsetEntry[] = [];
-    for (const { topic, partitions } of topicOffsets) {
-      const highWatermarks = await admin.fetchTopicOffsets(topic);
-      for (const p of partitions) {
-        const hw = highWatermarks.find((h) => h.partition === p.partition);
-        const low = hw?.low ?? "0";
-        const high = hw?.high ?? "0";
-        entries.push({
-          topic,
-          partition: p.partition,
-          offset: p.offset,
-          low,
-          high,
-          lag: partitionLag(p.offset, low, high).toString(),
+    const perTopic = await Promise.all(
+      topicOffsets.map(async ({ topic, partitions }) => {
+        let highWatermarks: Array<{ partition: number; low: string; high: string }> = [];
+        try {
+          highWatermarks = await admin.fetchTopicOffsets(topic);
+        } catch (error) {
+          this.log(`Skipping deleted or unreadable topic "${topic}" for group "${groupId}": ${describeError(error)}`);
+          return [];
+        }
+        return partitions.map((p) => {
+          const hw = highWatermarks.find((h) => h.partition === p.partition);
+          const low = hw?.low ?? "0";
+          const high = hw?.high ?? "0";
+          return {
+            topic,
+            partition: p.partition,
+            offset: p.offset,
+            low,
+            high,
+            lag: partitionLag(p.offset, low, high).toString(),
+          };
         });
-      }
-    }
-    return entries.sort(
-      (a, b) => a.topic.localeCompare(b.topic) || a.partition - b.partition,
+      }),
     );
+    return perTopic
+      .flat()
+      .sort((a, b) => a.topic.localeCompare(b.topic) || a.partition - b.partition);
   }
 
   /** Total lag of one group across every partition it has committed. */
@@ -1096,20 +1204,28 @@ export class ClusterManager implements vscode.Disposable {
   private getProducer(cluster: ClusterConfig): Promise<Producer> {
     let p = this.producers.get(cluster.id);
     if (!p) {
-      p = this.getKafka(cluster).then(async (kafka) => {
+      const created = this.getKafka(cluster).then(async (kafka) => {
         const producer = kafka.producer();
         await producer.connect();
         return producer;
       });
-      p.catch(() => this.producers.delete(cluster.id));
-      this.producers.set(cluster.id, p);
+      created.catch(() => {
+        if (this.producers.get(cluster.id) === created) {
+          this.producers.delete(cluster.id);
+        }
+      });
+      this.producers.set(cluster.id, created);
+      p = created;
     }
     return p;
   }
 
   private async toKafkaMessage(cluster: ClusterConfig, options: ProduceOptions) {
-    let value: string | Buffer = options.value;
+    let value: string | Buffer | null = options.value;
     if (options.valueSubject) {
+      if (options.value === null) {
+        throw new Error(`Can't encode a null tombstone with Schema Registry subject "${options.valueSubject}".`);
+      }
       const registry = await this.getSchemaRegistry(cluster, true);
       if (!registry) {
         throw new Error(`"${cluster.name}" has no Schema Registry to encode with.`);
@@ -1361,7 +1477,12 @@ export class ClusterManager implements vscode.Disposable {
         resolveDone();
       }
     };
-    const untrack = this.trackConsumer(cluster.id, async () => finish(true));
+    let resolveCleanup = () => {};
+    const cleanupDone = new Promise<void>((resolve) => (resolveCleanup = resolve));
+    const untrack = this.trackConsumer(cluster.id, async () => {
+      finish(true);
+      await cleanupDone;
+    });
     const cancel = token?.onCancellationRequested(() => finish(true));
     const timeout = setTimeout(() => finish(true), query ? 60_000 : 15_000);
 
@@ -1390,7 +1511,7 @@ export class ClusterManager implements vscode.Disposable {
                 collected.push(decoded);
                 // Reading forward, the first `limit` matches are the answer.
                 if (query && !backwards && collected.length >= request.limit) {
-                  finish(false);
+                  finish(true);
                   return;
                 }
               }
@@ -1417,7 +1538,11 @@ export class ClusterManager implements vscode.Disposable {
       clearTimeout(timeout);
       cancel?.dispose();
       untrack();
-      await this.closeTemporaryConsumer(cluster, consumer, groupId);
+      try {
+        await this.closeTemporaryConsumer(cluster, consumer, groupId);
+      } finally {
+        resolveCleanup();
+      }
     }
 
     let messages = collected.sort(
@@ -1427,6 +1552,7 @@ export class ClusterManager implements vscode.Disposable {
     );
     if (query && backwards && messages.length > request.limit) {
       // Reading backwards for a search, keep the newest matches.
+      truncated = true;
       messages = messages
         .slice()
         .sort((a, b) => Number(b.timestamp) - Number(a.timestamp))

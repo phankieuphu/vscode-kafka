@@ -38,9 +38,10 @@ suite('export and batch produce', () => {
 		]);
 	});
 
-	test('JSON arrays may hold object values and a partition', () => {
-		assert.deepStrictEqual(parseBatch('[{"value":{"a":1},"partition":1,"key":5}]'), [
+	test('JSON arrays may hold object values, tombstones, and a partition', () => {
+		assert.deepStrictEqual(parseBatch('[{"value":{"a":1},"partition":1,"key":5},{"value":null,"key":"del-1"}]'), [
 			{ value: '{"a":1}', partition: 1, key: '5' },
+			{ value: null, key: 'del-1' },
 		]);
 	});
 

@@ -115,7 +115,10 @@ const DONE_PAGE = (ok: boolean, text: string) => `<!doctype html><meta charset="
 <h2>${ok ? "Signed in to OpenRouter" : "Sign-in failed"}</h2><p>${text}</p></body>`;
 
 /** Waits for OpenRouter to redirect the browser back with `?code=`. */
-function waitForCallback(state: string, token: vscode.CancellationToken): Promise<{ server: http.Server; port: number; code: Promise<string> }> {
+function waitForCallback(
+  state: string,
+  token: vscode.CancellationToken,
+): Promise<{ server: http.Server; port: number; code: Promise<string>; abort: () => void }> {
   return new Promise((resolveServer, rejectServer) => {
     let resolveCode!: (code: string) => void;
     let rejectCode!: (error: Error) => void;
@@ -124,7 +127,13 @@ function waitForCallback(state: string, token: vscode.CancellationToken): Promis
       rejectCode = rej;
     });
     const server = http.createServer((req, res) => {
-      const url = new URL(req.url ?? "/", "http://localhost");
+      let url: URL;
+      try {
+        url = new URL(req.url ?? "/", "http://localhost");
+      } catch {
+        res.writeHead(400).end();
+        return;
+      }
       if (url.pathname !== "/callback") {
         res.writeHead(404).end();
         return;
@@ -139,15 +148,24 @@ function waitForCallback(state: string, token: vscode.CancellationToken): Promis
     });
     const timer = setTimeout(() => rejectCode(new Error("Sign-in timed out.")), SIGN_IN_TIMEOUT_MS);
     const cancel = token.onCancellationRequested(() => rejectCode(new Error("Sign-in cancelled.")));
-    code.finally(() => {
+    const cleanup = () => {
       clearTimeout(timer);
       cancel.dispose();
       server.close();
-    }).catch(() => undefined);
-    server.on("error", rejectServer);
+    };
+    code.finally(cleanup).catch(() => undefined);
+    server.on("error", (err) => {
+      cleanup();
+      rejectServer(err);
+    });
     server.listen(0, "127.0.0.1", () => {
       const address = server.address();
-      resolveServer({ server, port: typeof address === "object" && address ? address.port : 0, code });
+      resolveServer({
+        server,
+        port: typeof address === "object" && address ? address.port : 0,
+        code,
+        abort: () => rejectCode(new Error("Sign-in aborted.")),
+      });
     });
   });
 }
@@ -187,11 +205,16 @@ export async function signInToOpenRouter(): Promise<boolean> {
         if (!pending) {
           return pasteCodeSignIn(verifier, challenge, token);
         }
-        const local = vscode.Uri.parse(`http://localhost:${pending.port}/callback`);
-        const external = await vscode.env.asExternalUri(local);
-        const opened = await vscode.env.openExternal(vscode.Uri.parse(openRouterAuthUrl(external.toString(true), challenge, state), true));
-        if (!opened) {
-          pending.server.close();
+        try {
+          const local = vscode.Uri.parse(`http://localhost:${pending.port}/callback`);
+          const external = await vscode.env.asExternalUri(local);
+          const opened = await vscode.env.openExternal(vscode.Uri.parse(openRouterAuthUrl(external.toString(true), challenge, state), true));
+          if (!opened) {
+            pending.abort();
+            return false;
+          }
+        } catch {
+          pending.abort();
           return false;
         }
         let code: string;

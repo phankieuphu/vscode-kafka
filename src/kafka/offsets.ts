@@ -38,7 +38,7 @@ export function planReset(
         : spec.mode === "earliest"
           ? low
           : high;
-    lagAfter += high - target;
+    lagAfter += high > target ? high - target : 0n;
     moves.push({ partition: entry.partition, from: entry.offset, to: target.toString() });
   }
   moves.sort((a, b) => a.partition - b.partition);

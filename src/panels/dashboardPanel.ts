@@ -13,6 +13,7 @@ import { openAssistant } from "../ai/open";
 import { runInline } from "../ai/inline";
 
 type WebviewInMessage =
+  | { command: "ready" }
   | { command: "refresh" }
   | { command: "connect" }
   | { command: "showOutput" }
@@ -68,7 +69,6 @@ export class DashboardPanel {
 
     const instance = new DashboardPanel(panel, manager, cluster);
     DashboardPanel.panels.set(cluster.id, instance);
-    void instance.postAi();
   }
 
   private constructor(
@@ -81,6 +81,9 @@ export class DashboardPanel {
 
     this.subscriptions.push(
       this.panel.webview.onDidReceiveMessage((message: WebviewInMessage) => this.handleMessage(message)),
+      this.panel.onDidChangeViewState(() => {
+        this.post({ command: "visibility", visible: this.panel.visible });
+      }),
       this.panel.onDidDispose(() => this.dispose()),
       watchCluster(manager, cluster.id, {
         onStatus: (status) => {
@@ -98,9 +101,6 @@ export class DashboardPanel {
       }),
       onDidChangeAiAvailability(() => void this.postAi())
     );
-
-    this.postConnection();
-    this.load();
   }
 
   private async postAi(): Promise<void> {
@@ -109,6 +109,9 @@ export class DashboardPanel {
 
   /** Streams a short health summary into the AI card. Never automatic: only on the button. */
   private async summarize(refresh: boolean): Promise<void> {
+    if (!DashboardPanel.state) {
+      return;
+    }
     if (this.summary && !refresh) {
       this.post({ command: "aiSummary", html: this.summary.html, meta: this.summary.meta, done: true });
       return;
@@ -125,7 +128,7 @@ export class DashboardPanel {
     this.post({ command: "aiSummary", html: "", done: false });
     try {
       const result = await runInline(
-        DashboardPanel.state!,
+        DashboardPanel.state,
         this.manager,
         { task: "dashboard-summary", prompt: "", clusterId: this.cluster.id },
         {
@@ -159,6 +162,11 @@ export class DashboardPanel {
 
   private async handleMessage(message: WebviewInMessage): Promise<void> {
     switch (message.command) {
+      case "ready":
+        void this.postAi();
+        this.postConnection();
+        await this.load();
+        break;
       case "refresh":
         await this.load();
         break;
@@ -440,7 +448,7 @@ ${sharedScript}
       const crit = issues.some((i) => i.level === 'crit');
       const shown = issues.slice(0, 6).map((i) => {
         const label = '<span class="lvl-' + i.level + '">' + (i.level === 'crit' ? 'Critical' : 'Warning') + '</span> ';
-        const link = i.name ? '<a class="link" data-open="' + i.kind + '" data-name="' + esc(i.name) + '">' + esc(i.name) + '</a>' : '';
+        const link = i.name ? '<a class="link" tabindex="0" role="button" data-open="' + i.kind + '" data-name="' + esc(i.name) + '">' + esc(i.name) + '</a>' : '';
         return '<span>' + label + (i.kind === 'group' ? link + ' ' + esc(i.text) : esc(i.text) + ' ' + link) + '</span>';
       }).join('');
       const more = issues.length > 6 ? '<span class="muted">+' + (issues.length - 6) + ' more</span>' : '';
@@ -565,9 +573,16 @@ ${sharedScript}
       if (failed && !state.overview) $('skeleton').hidden = true;
     }
 
+    let panelVisible = true;
     function startTimer() {
       if (timer) clearInterval(timer);
-      timer = state.autoRefresh > 0 ? setInterval(() => vscode.postMessage({ command: 'refresh' }), state.autoRefresh * 1000) : null;
+      timer = state.autoRefresh > 0 && panelVisible
+        ? setInterval(() => {
+            if (panelVisible && !document.hidden && state.connection === 'connected') {
+              vscode.postMessage({ command: 'refresh' });
+            }
+          }, state.autoRefresh * 1000)
+        : null;
     }
 
     function setAutoRefresh(seconds) {
@@ -622,6 +637,7 @@ ${sharedScript}
       if (e.key !== 'Enter' && e.key !== ' ') return;
       if (e.target.matches('tr.link')) { e.preventDefault(); openRow(e.target); }
       else if (e.target.matches('th[data-key]')) { e.preventDefault(); sortBy(e.target); }
+      else if (e.target.matches('[data-open]')) { e.preventDefault(); e.target.click(); }
     });
 
     const refresh = () => vscode.postMessage({ command: 'refresh' });
@@ -651,6 +667,7 @@ ${sharedScript}
     $('askAiBtn').addEventListener('click', () => vscode.postMessage({ command: 'askAi' }));
 
     $('autoRefresh').value = String(state.autoRefresh);
+    $('progress').setAttribute('aria-hidden', 'true');
     startTimer();
 
     window.addEventListener('message', (event) => {
@@ -660,8 +677,13 @@ ${sharedScript}
           renderConnection(message.status, message.error, message.name, message.brokers);
           renderAll();
           break;
+        case 'visibility':
+          panelVisible = !!message.visible;
+          startTimer();
+          break;
         case 'loading':
           $('progress').classList.toggle('active', message.value);
+          $('progress').setAttribute('aria-hidden', String(!message.value));
           $('refreshBtn').disabled = message.value;
           break;
         case 'overview':
@@ -669,7 +691,7 @@ ${sharedScript}
           state.issues = message.issues;
           state.updatedAt = message.at;
           state.failures = 0;
-          if (!timer && state.autoRefresh > 0) startTimer();
+          if (!timer && state.autoRefresh > 0 && panelVisible) startTimer();
           setStale(false);
           renderAll();
           break;
@@ -688,6 +710,7 @@ ${sharedScript}
           break;
       }
     });
+    vscode.postMessage({ command: 'ready' });
   </script>
 </body>
 </html>`;

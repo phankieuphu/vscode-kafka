@@ -22,15 +22,23 @@ export class SchemaRegistryClient implements RegistryDecoder {
   }
 
   private registry(): Promise<SchemaRegistry> {
-    this.library ??= import("@kafkajs/confluent-schema-registry").then(
-      ({ SchemaRegistry }) =>
-        new SchemaRegistry({
-          host: this.baseUrl,
-          clientId: "vscode-kafka",
-          retry: { retries: 1 },
-          ...(this.username ? { auth: { username: this.username, password: this.password ?? "" } } : {}),
-        }),
-    );
+    if (!this.library) {
+      const p = import("@kafkajs/confluent-schema-registry").then(
+        ({ SchemaRegistry }) =>
+          new SchemaRegistry({
+            host: this.baseUrl,
+            clientId: "vscode-kafka",
+            retry: { retries: 1 },
+            ...(this.username ? { auth: { username: this.username, password: this.password ?? "" } } : {}),
+          }),
+      );
+      p.catch(() => {
+        if (this.library === p) {
+          this.library = undefined;
+        }
+      });
+      this.library = p;
+    }
     return this.library;
   }
 
@@ -88,7 +96,77 @@ export class SchemaRegistryClient implements RegistryDecoder {
     return { buffer: await registry.encode(id, payload), id };
   }
 
+  private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const headers: Record<string, string> = {
+      Accept: "application/vnd.schemaregistry.v1+json, application/json",
+      ...(body !== undefined ? { "Content-Type": "application/vnd.schemaregistry.v1+json" } : {}),
+    };
+    if (this.username) {
+      headers.Authorization = `Basic ${Buffer.from(`${this.username}:${this.password ?? ""}`).toString("base64")}`;
+    }
+    const response = await fetch(this.baseUrl + path, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) {
+      const text = await response.text().catch(() => "");
+      throw new Error(`Schema Registry ${response.status} ${response.statusText} for ${path}${text ? `: ${text.slice(0, 200)}` : ""}`);
+    }
+    return (await response.json()) as T;
+  }
+
   listSubjects(): Promise<string[]> {
     return this.get<string[]>("/subjects").then((s) => s.slice().sort((a, b) => a.localeCompare(b)));
+  }
+
+  listVersions(subject: string): Promise<number[]> {
+    return this.get<number[]>(`/subjects/${encodeURIComponent(subject)}/versions`).then((v) =>
+      v.slice().sort((a, b) => b - a),
+    );
+  }
+
+  async getSchemaVersion(
+    subject: string,
+    version: number | "latest",
+  ): Promise<{ subject: string; version: number; id: number; schemaType: string; schema: string }> {
+    const data = await this.get<{ subject: string; version: number; id: number; schemaType?: string; schema: string }>(
+      `/subjects/${encodeURIComponent(subject)}/versions/${version}`,
+    );
+    return {
+      subject: data.subject,
+      version: data.version,
+      id: data.id,
+      schemaType: (data.schemaType ?? "AVRO").toUpperCase(),
+      schema: data.schema,
+    };
+  }
+
+  async getCompatibility(subject: string): Promise<string> {
+    try {
+      const res = await this.get<{ compatibilityLevel?: string }>(`/config/${encodeURIComponent(subject)}`);
+      return res.compatibilityLevel ?? "global";
+    } catch {
+      try {
+        const res = await this.get<{ compatibilityLevel?: string }>("/config");
+        return `${res.compatibilityLevel ?? "BACKWARD"} (global)`;
+      } catch {
+        return "unknown";
+      }
+    }
+  }
+
+  async registerSchema(
+    subject: string,
+    schema: string,
+    schemaType: "AVRO" | "JSON" | "PROTOBUF" = "AVRO",
+  ): Promise<{ id: number }> {
+    const body = schemaType === "AVRO" ? { schema } : { schema, schemaType };
+    return this.request<{ id: number }>("POST", `/subjects/${encodeURIComponent(subject)}/versions`, body);
+  }
+
+  async deleteSubject(subject: string): Promise<number[]> {
+    return this.request<number[]>("DELETE", `/subjects/${encodeURIComponent(subject)}`);
   }
 }

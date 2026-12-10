@@ -256,7 +256,8 @@ export interface TopicConfigEntry {
 
 export interface ProduceOptions {
   key?: string;
-  value: string;
+  /** Message payload, or `null` for a tombstone record. */
+  value: string | null;
   partition?: number;
   headers?: Record<string, string>;
   /** Encode the value (parsed as JSON) with the latest schema of this Schema Registry subject. */

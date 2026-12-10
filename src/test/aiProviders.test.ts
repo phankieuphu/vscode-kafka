@@ -87,6 +87,7 @@ suite('Anthropic adapter', () => {
 suite('OpenAI-compatible adapter', () => {
 	test('request body: system message, tool_calls and tool messages', () => {
 		const body = openAiBody('gpt-x', toolRequest) as any;
+		assert.strictEqual(body.max_tokens, 500);
 		assert.deepStrictEqual(body.messages[0], { role: 'system', content: 'Be brief.' });
 		assert.deepStrictEqual(body.messages[2].tool_calls[0], { id: 't1', type: 'function', function: { name: 'kafka_describeConsumerGroup', arguments: '{"group":"g"}' } });
 		assert.deepStrictEqual(body.messages[3], { role: 'tool', tool_call_id: 't1', content: 'lag 5' });
@@ -121,9 +122,25 @@ suite('Gemini adapter', () => {
 		const body = geminiBody(toolRequest) as any;
 		assert.strictEqual(body.systemInstruction.parts[0].text, 'Be brief.');
 		assert.strictEqual(body.contents[1].role, 'model');
-		assert.deepStrictEqual(body.contents[1].parts[1], { functionCall: { name: 'kafka_describeConsumerGroup', args: { group: 'g' } }, thoughtSignature: 'sig' });
-		assert.deepStrictEqual(body.contents[2].parts[0], { functionResponse: { name: 'kafka_describeConsumerGroup', response: { content: 'lag 5' } } });
+		assert.deepStrictEqual(body.contents[1].parts[1], { functionCall: { id: 't1', name: 'kafka_describeConsumerGroup', args: { group: 'g' } }, thoughtSignature: 'sig' });
+		assert.deepStrictEqual(body.contents[2].parts[0], { functionResponse: { id: 't1', name: 'kafka_describeConsumerGroup', response: { content: 'lag 5' } } });
 		assert.strictEqual(body.generationConfig.maxOutputTokens, 500);
+	});
+
+	test('merges consecutive same-role turns for Anthropic and Gemini', () => {
+		const req: AiRequest = {
+			system: 'sys',
+			messages: [
+				{ role: 'user', parts: [{ type: 'text', text: 'first' }] },
+				{ role: 'user', parts: [{ type: 'text', text: 'second' }] },
+			],
+		};
+		const aBody = anthropicBody('claude-x', req) as any;
+		assert.strictEqual(aBody.messages.length, 1);
+		assert.strictEqual(aBody.messages[0].content.length, 2);
+		const gBody = geminiBody(req) as any;
+		assert.strictEqual(gBody.contents.length, 1);
+		assert.strictEqual(gBody.contents[0].parts.length, 2);
 	});
 
 	test('tool schemas keep only what Gemini accepts; tools without inputs have no parameters', () => {
