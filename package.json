@@ -3,7 +3,7 @@
   "displayName": "Kafka Manager",
   "description": "Free, open-source Kafka IDE in VS Code: Cluster Dashboard, live tail, JSONPath/Regex filter, Message Diff, DLQ Replay, Schema Registry Explorer, Lag Sparklines & BYOK AI (Claude, GPT, Gemini, Ollama, Copilot).",
   "publisher": "PatrickPhan",
-  "version": "0.5.0",
+  "version": "0.5.2",
   "icon": "resources/icon.png",
   "galleryBanner": {
     "color": "#1e1e1e",
@@ -29,20 +29,14 @@
   "keywords": [
     "kafka",
     "apache kafka",
-    "kafka ui",
-    "kafka client",
-    "schema registry",
-    "avro",
-    "protobuf",
-    "consumer lag",
-    "jsonpath",
-    "dlq",
-    "kcat",
+    "msk",
     "confluent",
-    "aws msk",
-    "redpanda",
-    "aiven",
-    "ai"
+    "consumer lag",
+    "ai",
+    "claude",
+    "gpt",
+    "gemini",
+    "ollama"
   ],
   "activationEvents": [],
   "main": "./dist/extension.js",
@@ -1302,17 +1296,5 @@
     "@kafkajs/confluent-schema-registry": "^4.1.0",
     "aws-msk-iam-sasl-signer-js": "^1.0.3",
     "kafkajs": "^2.2.4"
-  },
-  "keywords": [
-    "kafka",
-    "apache kafka",
-    "msk",
-    "confluent",
-    "consumer lag",
-    "ai",
-    "claude",
-    "gpt",
-    "gemini",
-    "ollama"
-  ]
+  }
 }
