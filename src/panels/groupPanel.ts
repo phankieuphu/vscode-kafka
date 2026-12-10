@@ -1,7 +1,8 @@
 import * as vscode from "vscode";
 import { describeError, ClusterManager } from "../kafka/clusterManager";
 import { planReset } from "../kafka/offsets";
-import { ClusterConfig, GroupOffsetEntry, ResetSpec } from "../kafka/types";
+import { ClusterConfig, GroupDetails, GroupOffsetEntry, ResetSpec } from "../kafka/types";
+import { formatGroupReport } from "../growth/incidentReport";
 import {
   disconnectedBannerCss,
   disconnectedBannerHtml,
@@ -18,13 +19,18 @@ import {
   sharedScript,
   sparkleIcon,
 } from "./webview";
+import { TopicPanel } from "./topicPanel";
+import { classifyTrend, LagSample } from "../kafka/lagTrend";
 import { isAiReady, onDidChangeAiAvailability } from "../ai/model";
 import { openAssistant } from "../ai/open";
 
 type WebviewInMessage =
+  | { command: "ready" }
   | { command: "refresh" }
+  | { command: "copyReport" }
   | { command: "connect" }
   | { command: "watchLag" }
+  | { command: "openTopic"; topic: string }
   | { command: "preview"; topic: string; spec: ResetSpec }
   | { command: "reset"; topic: string; spec: ResetSpec }
   | { command: "editOffset"; topic: string; partition: number }
@@ -37,11 +43,22 @@ type WebviewInMessage =
  */
 export class GroupPanel {
   private static readonly panels = new Map<string, GroupPanel>();
+  private static historyProvider: ((clusterId: string, groupId: string) => LagSample[]) | undefined;
+
+  static setHistoryProvider(fn: (clusterId: string, groupId: string) => LagSample[]): void {
+    GroupPanel.historyProvider = fn;
+  }
+
+  static closeFor(clusterId: string, groupId: string): void {
+    GroupPanel.panels.get(`${clusterId}:${groupId}`)?.panel.dispose();
+  }
 
   private readonly panel: vscode.WebviewPanel;
   private readonly subscriptions: vscode.Disposable[] = [];
   private disposed = false;
+  private lastDetails: GroupDetails | undefined;
   private offsets: GroupOffsetEntry[] = [];
+  private readonly localHistory: Array<{ at: number; total: string }> = [];
 
   static createOrShow(
     manager: ClusterManager,
@@ -65,7 +82,6 @@ export class GroupPanel {
 
     const instance = new GroupPanel(panel, manager, cluster, groupId, key);
     GroupPanel.panels.set(key, instance);
-    void instance.postAi();
   }
 
   private constructor(
@@ -82,6 +98,9 @@ export class GroupPanel {
       this.panel.webview.onDidReceiveMessage((message: WebviewInMessage) =>
         this.handleMessage(message),
       ),
+      this.panel.onDidChangeViewState(() => {
+        this.post({ command: "visibility", visible: this.panel.visible });
+      }),
       this.panel.onDidDispose(() => this.dispose()),
       watchCluster(manager, cluster.id, {
         onStatus: (status) => {
@@ -98,15 +117,25 @@ export class GroupPanel {
       }),
       onDidChangeAiAvailability(() => void this.postAi()),
     );
-
-    this.postConnection();
-    this.load();
   }
 
   private async handleMessage(message: WebviewInMessage): Promise<void> {
     switch (message.command) {
+      case "ready":
+        void this.postAi();
+        this.postConnection();
+        await this.load();
+        break;
       case "refresh":
         await this.load();
+        break;
+      case "copyReport":
+        if (this.lastDetails) {
+          await vscode.env.clipboard.writeText(
+            formatGroupReport(this.cluster.name, this.lastDetails, this.offsets),
+          );
+          vscode.window.setStatusBarMessage("Consumer group report copied as Markdown", 3000);
+        }
         break;
       case "connect":
         try {
@@ -120,6 +149,9 @@ export class GroupPanel {
           cluster: this.cluster,
           group: { groupId: this.groupId },
         });
+        break;
+      case "openTopic":
+        TopicPanel.createOrShow(this.manager, this.cluster, message.topic);
         break;
       case "preview":
         this.postPreview(message.topic, message.spec);
@@ -166,11 +198,25 @@ export class GroupPanel {
         this.manager.getGroupDetails(this.cluster, this.groupId),
         this.manager.fetchGroupOffsets(this.cluster, this.groupId),
       ]);
+      this.lastDetails = details;
       this.offsets = offsets;
+      const totalLag = offsets.reduce((sum, o) => sum + BigInt(o.lag), 0n);
+      this.localHistory.push({ at: Date.now(), total: totalLag.toString() });
+      if (this.localHistory.length > 30) {
+        this.localHistory.shift();
+      }
+      const monitorSamples = GroupPanel.historyProvider?.(this.cluster.id, this.groupId) ?? [];
+      const points =
+        monitorSamples.length >= this.localHistory.length
+          ? monitorSamples.map((s) => ({ at: s.at, total: s.total.toString() }))
+          : this.localHistory.slice();
+      const trend = classifyTrend(points.map((p) => BigInt(p.total)));
       this.post({
         command: "data",
         details,
         offsets,
+        trend,
+        history: points,
         at: new Date().toLocaleTimeString(),
       });
     } catch (error) {
@@ -341,6 +387,10 @@ ${disconnectedBannerCss}
   .preview div { display: flex; justify-content: space-between; }
   .assign { display: flex; gap: 4px; flex-wrap: wrap; white-space: normal; }
   .assign .chip { font-weight: 400; }
+  .assign a.chip { color: var(--vscode-textLink-foreground); text-decoration: none; }
+  .assign a.chip:hover { text-decoration: underline; border-color: var(--vscode-textLink-foreground); }
+  .spark-wrap { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .spark-wrap svg { flex: 1 1 220px; max-width: 460px; height: 44px; overflow: visible; }
   @media (max-width: 900px) { .layout { flex-direction: column; } aside { width: auto; position: static; max-height: none; border-left: none; border-top: 1px solid var(--border); } }
 </style>
 </head>
@@ -354,6 +404,14 @@ ${disconnectedBannerHtml()}
         <div class="sub" id="meta">${escapeHtml(this.cluster.name)}</div>
       </div>
       <div class="toolbar" data-needs-connection>
+        <label class="inline" for="autoRefresh">Auto-refresh</label>
+        <select id="autoRefresh">
+          <option value="0">Off</option>
+          <option value="10">10s</option>
+          <option value="30">30s</option>
+          <option value="60">60s</option>
+        </select>
+        <button class="secondary" id="copyReportBtn" title="Copy consumer group lag report as Markdown (for Slack, Jira, or GitHub)">Copy Report</button>
         <button class="secondary" id="refreshBtn">${icons.refresh}Refresh</button>
         <button class="secondary" id="askAiBtn" hidden title="Explain this group's lag with AI">${sparkleIcon}Ask AI</button>
         <button class="secondary" id="watchBtn" title="Get a notification when this group's lag passes a threshold">Watch Lag…</button>
@@ -361,11 +419,19 @@ ${disconnectedBannerHtml()}
         <button class="danger" id="deleteBtn">Delete Group</button>
       </div>
     </header>
-    <div class="progress" id="progress"></div>
+    <div class="progress" id="progress" aria-hidden="true"></div>
     <div id="status" role="status" style="margin-bottom:10px"></div>
 
     <div class="stack">
       <div class="tiles" id="tiles"></div>
+
+      <section class="card" id="trendCard" hidden aria-labelledby="trendTitle">
+        <div class="section-head">
+          <h2 id="trendTitle">Lag trend<span class="count" id="trendBadge"></span></h2>
+          <span class="sub" id="trendMeta"></span>
+        </div>
+        <div class="spark-wrap" id="trendBody"></div>
+      </section>
 
       <section class="card" aria-labelledby="membersTitle">
         <div class="section-head"><h2 id="membersTitle">Members<span class="count" id="membersCount"></span></h2></div>
@@ -375,7 +441,10 @@ ${disconnectedBannerHtml()}
       <section class="card" aria-labelledby="lagTitle">
         <div class="section-head">
           <h2 id="lagTitle">Partition lag<span class="count" id="lagCount"></span></h2>
-          <label class="inline" for="lagTopic">Topic <select id="lagTopic"></select></label>
+          <div class="toolbar" id="lagTopicControls">
+            <label class="inline" for="lagTopic">Topic <select id="lagTopic"></select></label>
+            <button class="small secondary" id="openTopicBtn" title="Browse messages in this topic">Open topic</button>
+          </div>
         </div>
         <div class="scroll" id="lagBody"></div>
       </section>
@@ -419,9 +488,30 @@ ${disconnectedBannerHtml()}
     const vscode = acquireVsCodeApi();
 ${sharedScript}
 ${disconnectedBannerScript}
-    const state = { details: null, offsets: [], at: '', lagTopic: '', clusterName: ${scriptValue(this.cluster.name)} };
+    const saved = vscode.getState() || {};
+    const state = {
+      details: null, offsets: [], history: [], trend: 'unknown', at: '', lagTopic: '',
+      clusterName: ${scriptValue(this.cluster.name)},
+      lagSort: saved.lagSort || { key: 'lag', dir: -1 },
+      autoRefresh: saved.autoRefresh || 0,
+      connection: 'disconnected',
+    };
+    let panelVisible = true;
+    let timer = null;
     const GROUP_STATE = { Stable: 'good', Empty: 'idle', PreparingRebalance: 'warn', CompletingRebalance: 'warn', Dead: 'crit' };
     const GROUP_LABEL = { PreparingRebalance: 'Rebalancing', CompletingRebalance: 'Rebalancing' };
+
+    function persist() { vscode.setState({ lagSort: state.lagSort, autoRefresh: state.autoRefresh }); }
+    function startTimer() {
+      if (timer) clearInterval(timer);
+      timer = state.autoRefresh > 0 && panelVisible
+        ? setInterval(() => {
+            if (panelVisible && !document.hidden && state.connection === 'connected') {
+              vscode.postMessage({ command: 'refresh' });
+            }
+          }, state.autoRefresh * 1000)
+        : null;
+    }
 
     function tile(label, value, hint) {
       return '<div class="tile"><div class="label">' + esc(label) + '</div><div class="value">' + value + '</div><div class="hint">' + esc(hint || '') + '</div></div>';
@@ -436,6 +526,29 @@ ${disconnectedBannerScript}
     }
 
     function topics() { return [...new Set(state.offsets.map((o) => o.topic))].sort(); }
+
+    function renderTrend() {
+      const pts = state.history || [];
+      if (pts.length < 2) { $('trendCard').hidden = true; return; }
+      $('trendCard').hidden = false;
+      const vals = pts.map((p) => Number(big(p.total)));
+      const min = Math.min(...vals);
+      const max = Math.max(...vals);
+      const span = max - min || 1;
+      const w = 360, h = 38, pad = 3;
+      const coords = vals.map((v, i) => {
+        const x = pad + (i / (vals.length - 1)) * (w - pad * 2);
+        const y = h - pad - ((v - min) / span) * (h - pad * 2);
+        return x.toFixed(1) + ',' + y.toFixed(1);
+      });
+      const color = state.trend === 'growing' ? 'var(--crit)' : state.trend === 'draining' ? 'var(--good)' : state.trend === 'spiky' ? 'var(--warn)' : 'var(--bar)';
+      const trendLabel = { growing: 'Growing', draining: 'Draining', spiky: 'Spiky', flat: 'Flat', unknown: '' }[state.trend] || '';
+      $('trendBadge').textContent = trendLabel ? '· ' + trendLabel : '';
+      $('trendMeta').textContent = pts.length + ' samples · min ' + compact.format(min) + ' · max ' + compact.format(max);
+      $('trendBody').innerHTML = '<svg viewBox="0 0 ' + w + ' ' + h + '" role="img" aria-label="Lag trend sparkline">' +
+        '<polyline fill="none" stroke="' + color + '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points="' + coords.join(' ') + '" />' +
+        '</svg>';
+    }
 
     function render() {
       const d = state.details;
@@ -455,16 +568,20 @@ ${disconnectedBannerScript}
         tile('Total lag', '<span title="' + esc(fmtBig(total.toString())) + '">' + compact.format(total) + '</span>', 'messages behind'),
         tile('Max partition lag', max ? compact.format(big(max.lag)) : '0', max && big(max.lag) > 0n ? max.topic + ' / ' + max.partition : 'caught up'),
       ].join('');
+      renderTrend();
 
       $('membersCount').textContent = d.members.length;
       $('membersBody').innerHTML = d.members.length
         ? '<table><thead><tr><th>Member</th><th>Client ID</th><th>Host</th><th>Assignment</th></tr></thead><tbody>' +
           d.members.map((m) => '<tr><td class="mono name" title="' + esc(m.memberId) + '">' + esc(m.memberId) + '</td><td>' + esc(m.clientId) + '</td><td class="muted">' + esc(m.clientHost) + '</td>' +
-            '<td><div class="assign">' + (m.assignment.flatMap((a) => a.partitions.map((p) => '<span class="chip">' + esc(a.topic + ' ' + p) + '</span>')).join('') || '<span class="muted">none</span>') + '</div></td></tr>').join('') +
+            '<td><div class="assign">' + (m.assignment.flatMap((a) => a.partitions.map((p) => '<a class="chip" tabindex="0" data-open-topic="' + esc(a.topic) + '" title="Browse ' + esc(a.topic) + '">' + esc(a.topic + ' ' + p) + '</a>')).join('') || '<span class="muted">none</span>') + '</div></td></tr>').join('') +
           '</tbody></table>'
         : '<div class="empty">No active members. Offsets can be reset while the group is empty.</div>';
 
       const ts = topics();
+      const hasTopics = ts.length > 0;
+      $('lagTopicControls').hidden = !hasTopics;
+      $('resetOpenBtn').disabled = !hasTopics;
       if (!ts.includes(state.lagTopic)) state.lagTopic = ts[0] || '';
       const options = ts.map((t) => '<option>' + esc(t) + '</option>').join('');
       $('lagTopic').innerHTML = options;
@@ -478,12 +595,25 @@ ${disconnectedBannerScript}
     }
 
     function renderLag() {
-      const rows = state.offsets.filter((o) => o.topic === state.lagTopic).sort((a, b) => cmpBig(b.lag, a.lag) || a.partition - b.partition);
+      const { key, dir } = state.lagSort;
+      const rows = state.offsets.filter((o) => o.topic === state.lagTopic).slice().sort((a, b) => {
+        const r = key === 'partition' ? a.partition - b.partition : cmpBig(a[key], b[key]);
+        return r * dir || a.partition - b.partition;
+      });
       $('lagCount').textContent = rows.length ? rows.length : '';
       if (!rows.length) { $('lagBody').innerHTML = '<div class="empty">No committed offsets.</div>'; return; }
       const max = maxBig(rows.map((r) => r.lag));
       const own = owners();
-      $('lagBody').innerHTML = '<table><thead><tr><th>Partition</th><th class="num">Committed</th><th class="num">Latest</th><th class="num">Lag ▾</th><th></th><th>Consumer</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>' +
+      const cols = [
+        { label: 'Partition', key: 'partition' },
+        { label: 'Committed', key: 'offset', num: true },
+        { label: 'Latest', key: 'high', num: true },
+        { label: 'Lag', key: 'lag', num: true },
+        { label: '' },
+        { label: 'Consumer' },
+        { label: '' },
+      ];
+      $('lagBody').innerHTML = '<table>' + sortHeader(cols, state.lagSort, 'lag') + '<tbody>' +
         rows.map((r) => {
           const m = own.get(r.topic + ':' + r.partition);
           return '<tr><td>' + r.partition + '</td>' +
@@ -558,9 +688,12 @@ ${disconnectedBannerScript}
     }
 
     $('refreshBtn').addEventListener('click', () => vscode.postMessage({ command: 'refresh' }));
+    $('copyReportBtn').addEventListener('click', () => vscode.postMessage({ command: 'copyReport' }));
+    $('autoRefresh').addEventListener('change', (e) => { state.autoRefresh = Number(e.target.value); persist(); startTimer(); });
     $('deleteBtn').addEventListener('click', () => vscode.postMessage({ command: 'deleteGroup' }));
     $('watchBtn').addEventListener('click', () => vscode.postMessage({ command: 'watchLag' }));
     $('askAiBtn').addEventListener('click', () => vscode.postMessage({ command: 'askAi' }));
+    $('openTopicBtn').addEventListener('click', () => state.lagTopic && vscode.postMessage({ command: 'openTopic', topic: state.lagTopic }));
     $('resetOpenBtn').addEventListener('click', () => openReset($('resetPanel').hidden));
     $('resetCloseBtn').addEventListener('click', () => openReset(false));
     $('resetCancelBtn').addEventListener('click', () => openReset(false));
@@ -576,22 +709,50 @@ ${disconnectedBannerScript}
       $('resetApplyBtn').disabled = true;
       vscode.postMessage({ command: 'reset', topic: $('resetTopic').value, spec });
     });
-    $('lagBody').addEventListener('click', (e) => {
+    document.addEventListener('click', (e) => {
+      const th = e.target.closest('th[data-key]');
+      if (th) {
+        const cur = state.lagSort;
+        const k = th.dataset.key;
+        state.lagSort = cur.key === k ? { key: k, dir: -cur.dir } : { key: k, dir: k === 'partition' ? 1 : -1 };
+        persist();
+        renderLag();
+        return;
+      }
+      const topicLink = e.target.closest('[data-open-topic]');
+      if (topicLink) {
+        vscode.postMessage({ command: 'openTopic', topic: topicLink.dataset.openTopic });
+        return;
+      }
       const btn = e.target.closest('[data-edit]');
       if (btn) vscode.postMessage({ command: 'editOffset', topic: state.lagTopic, partition: Number(btn.dataset.edit) });
     });
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      if (e.target.matches('th[data-key], [data-open-topic]')) { e.preventDefault(); e.target.click(); }
+    });
+
+    $('autoRefresh').value = String(state.autoRefresh);
+    startTimer();
 
     window.addEventListener('message', (event) => {
       const message = event.data;
       switch (message.command) {
         case 'connection':
+          state.connection = message.status;
           state.clusterName = message.clusterName;
           renderConnection(message.status, message.clusterName);
           if (state.details) render();
           break;
+        case 'visibility':
+          panelVisible = !!message.visible;
+          startTimer();
+          break;
         case 'data':
           state.details = message.details;
           state.offsets = message.offsets;
+          state.history = message.history || [];
+          state.trend = message.trend || 'unknown';
           state.at = message.at;
           render();
           break;
@@ -607,6 +768,7 @@ ${disconnectedBannerScript}
           break;
         case 'loading':
           $('progress').classList.toggle('active', message.value);
+          $('progress').setAttribute('aria-hidden', String(!message.value));
           $('refreshBtn').disabled = message.value;
           break;
         case 'status':
@@ -615,6 +777,7 @@ ${disconnectedBannerScript}
           break;
       }
     });
+    vscode.postMessage({ command: 'ready' });
   </script>
 </body>
 </html>`;

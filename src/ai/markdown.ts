@@ -65,7 +65,7 @@ export function renderMarkdown(markdown: string): string {
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    const fence = line.match(/^\s*(```|~~~)\s*([\w+-]*)\s*$/);
+    const fence = line.match(/^\s*(```|~~~)\s*([^\s`~]*)?.*$/);
     if (fence) {
       flush();
       const body: string[] = [];

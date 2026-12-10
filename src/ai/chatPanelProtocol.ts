@@ -40,7 +40,8 @@ export type PanelInMessage =
   | { command: "clear" }
   | { command: "selectCluster"; clusterId: string }
   | { command: "action"; id: string }
-  | { command: "setup" };
+  | { command: "setup" }
+  | { command: "copy"; text: string };
 
 /** Quick actions shown above the input. */
 export const CHIPS: ReadonlyArray<{ task: AiTask; label: string; prompt: string }> = [
@@ -76,11 +77,11 @@ export function parsePanelMessage(value: unknown): PanelInMessage | undefined {
     case "chip":
       return CHIPS.some((c) => c.task === m.task) ? { command: "chip", task: m.task as AiTask } : undefined;
     case "selectCluster":
+      return typeof m.clusterId === "string" ? { command: "selectCluster", clusterId: m.clusterId } : undefined;
     case "action":
-      if (typeof (m.clusterId ?? m.id) !== "string") {
-        return undefined;
-      }
-      return m.command === "action" ? { command: "action", id: String(m.id) } : { command: "selectCluster", clusterId: String(m.clusterId) };
+      return typeof m.id === "string" ? { command: "action", id: m.id } : undefined;
+    case "copy":
+      return typeof m.text === "string" ? { command: "copy", text: m.text } : undefined;
     default:
       return undefined;
   }

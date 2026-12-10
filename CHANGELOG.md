@@ -10,6 +10,39 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 - **Dev mode** (`kafka.devMode.enabled`, **Kafka: Toggle Dev Mode**): connected clusters are scanned in the background for common issues — no controller, offline or under-replicated partitions, lag with no running consumers, offsets lost to retention or past the end of a recreated topic, offsets for deleted topics, stuck rebalances, steadily growing lag, dead-letter topic traffic and typo'd topic names. New issues are logged and notified, counted in the status bar, and listed by **Kafka: Show Detected Issues**. Settings `kafka.devMode.scanIntervalSeconds`, `kafka.devMode.notify` and `kafka.devMode.ignoredRules`
 
+## [0.5.2] - 2026-12-10
+
+### Added
+
+- **Copy Incident Report (Markdown)** button on the Cluster Dashboard and Consumer Group panels to export paste-ready health and lag reports for Slack, Jira, or GitHub Issues (#83)
+- **Team extension recommendation**: offer to add Kafka Manager to `.vscode/extensions.json` when saving a cluster to workspace settings (#83)
+- **Marketplace & Open VSX publishing**: upgraded README with animated product demo, dark Marketplace gallery banner, SEO keywords, and Open VSX Registry publishing support for Cursor, Windsurf, and VSCodium (#83)
+- **One-time feedback prompt**: respectful, non-blocking Marketplace review / GitHub star prompt after sustained local usage (#83)
+
+### Fixed
+
+- **Message browser**: re-apply `consumer.seek()` on `GROUP_JOIN` and advance partition range offsets per batch to prevent lost seeks on cold brokers or rebalances (#82)
+
+## [0.5.0] - 2026-12-10
+
+### Added
+
+- **Schema Registry Explorer & Editor**: browse subjects and version history, inspect compatibility, diff two schema versions in VS Code's Diff Editor, register new Avro/JSON/Protobuf schemas, and delete subjects (#79)
+- **Regex & JSONPath message filtering and Message Diff** in the Topic panel: filter loaded messages by substring, regular expression, or JSONPath expressions (e.g. `$.order.status == "FAILED"`, `$.amount > 100`), and compare two messages side by side in VS Code's Diff Editor (#79)
+- **DLQ Replay**: replay a single message or all filtered messages from one topic to another on the same cluster while preserving keys and headers (#79)
+- **Lag trend sparkline** in the Consumer Group panel, plus auto-refresh, sortable partition lag columns, and direct topic cross-navigation (#79)
+- **ACL management**: create and delete ACLs directly from the ACL panel with modal confirmation (#79)
+- **Pin favorite Topics & Consumer Groups** to the top of the Explorer tree, **toggle internal topics (`__*`)**, and **Edit Bootstrap Servers…** from the cluster context menu (#79)
+- **Topic panel UX upgrades**: resizable detail pane splitter, Tombstone (`null` value) produce toggle, Raw/Pretty view toggle, Copy Key and Copy Headers links, and pre-filled timestamp filter (#79)
+- **Kafka AI chat UX**: smart auto-scroll that respects manual scrolling during streaming, and one-click Copy buttons on rendered code blocks (#79)
+
+### Fixed
+
+- **Security**: prevent AI API key validation from sending a new key to another provider's custom `baseUrl`, and extend `kafka.ai.maskHosts` to mask advertised broker hostnames and consumer `clientHost` IPs (#79)
+- **AI providers**: send `max_tokens` for OpenAI-compatible providers, fix `fallbackModel` IDs, merge consecutive same-role turns for Anthropic and Gemini, preserve Gemini `functionCall`/`functionResponse` IDs, add SSE idle timeouts, clean up OpenRouter OAuth loopback server/timers, and guard disposed setup pickers (#79)
+- **Kafka backend**: deduplicate concurrent `connect()` calls and guard against `disconnect()`/`forget()` races, serialize config-change reloads, commit offsets reliably in `createConsumerGroup()`, tolerate deleted topics in `fetchGroupOffsets()`, await temporary consumer cleanup in `browse()`, preserve `null` tombstones on batch import, and include header names in message search (#79)
+- **Webview & Explorer**: add `ready` handshake to Dashboard and Group panels, batch high-throughput Live Tail updates, keep the Topic panel status bar visible across all tabs, pause auto-refresh when panels are hidden, clear stale lag alerts on disconnect, dispose tree listeners cleanly, and close open panels when a topic or group is deleted (#79)
+
 ## [0.4.0] - 2026-10-15
 
 ### Added

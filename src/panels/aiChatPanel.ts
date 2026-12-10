@@ -157,8 +157,12 @@ export class AiChatPanel {
         this.post({ command: "cleared" });
         break;
       case "selectCluster":
-        if (this.manager.getCluster(message.clusterId)) {
+        if (this.manager.getCluster(message.clusterId) && message.clusterId !== this.clusterId) {
+          this.running?.cancel();
+          this.history = [];
+          this.actions.clear();
           this.rekey(message.clusterId);
+          this.post({ command: "cleared" });
         }
         break;
       case "action": {
@@ -170,6 +174,9 @@ export class AiChatPanel {
       }
       case "setup":
         void vscode.commands.executeCommand("kafka-manager.aiSetup");
+        break;
+      case "copy":
+        await vscode.env.clipboard.writeText(message.text);
         break;
     }
   }
@@ -282,11 +289,14 @@ export class AiChatPanel {
 
   /** Follows the cluster the conversation is now about, so Ask AI on it reuses this panel. */
   private rekey(clusterId: string): void {
-    if (AiChatPanel.panels.get(this.clusterId) === this) {
-      AiChatPanel.panels.delete(this.clusterId);
+    for (const [key, value] of AiChatPanel.panels) {
+      if (value === this) {
+        AiChatPanel.panels.delete(key);
+      }
     }
     this.clusterId = clusterId;
-    if (!AiChatPanel.panels.has(clusterId)) {
+    const existing = AiChatPanel.panels.get(clusterId);
+    if (!existing) {
       AiChatPanel.panels.set(clusterId, this);
     }
     const name = this.manager.getCluster(clusterId)?.name;
@@ -334,6 +344,9 @@ ${markdownCss}
   .blocks summary { cursor: pointer; font-size: 12px; font-weight: 600; }
   .actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
   .note { font-size: 11px; color: var(--muted); margin-top: 6px; }
+  .md pre { position: relative; padding-top: 26px; }
+  .copy-code { position: absolute; top: 4px; right: 4px; height: 20px; padding: 0 7px; font-size: 11px; opacity: .75; }
+  .copy-code:hover { opacity: 1; }
   footer { border-top: 1px solid var(--border); padding: 8px 16px 12px; display: flex; flex-direction: column; gap: 8px; }
   .chips { display: flex; gap: 6px; flex-wrap: wrap; }
   .chips button { height: 22px; border-radius: 11px; font-size: 12px; }
@@ -375,8 +388,26 @@ ${sharedScript}
     const turns = new Map();
     let busy = false;
 
-    function scrollDown() { log.scrollTop = log.scrollHeight; }
+    function isNearBottom() { return log.scrollHeight - log.scrollTop - log.clientHeight < 48; }
+    function scrollDown(force) { if (force || isNearBottom()) log.scrollTop = log.scrollHeight; }
     function removeEmpty() { const e = $('emptyChat'); if (e) e.remove(); }
+
+    function addCopyButtons(root) {
+      for (const pre of root.querySelectorAll('pre')) {
+        if (pre.querySelector('.copy-code')) continue;
+        const btn = document.createElement('button');
+        btn.className = 'secondary copy-code';
+        btn.textContent = 'Copy';
+        btn.title = 'Copy code';
+        btn.addEventListener('click', () => {
+          const code = pre.querySelector('code');
+          vscode.postMessage({ command: 'copy', text: code ? code.textContent : pre.textContent });
+          btn.textContent = 'Copied';
+          setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
+        });
+        pre.appendChild(btn);
+      }
+    }
 
     function setClusters(clusters, id) {
       const select = $('cluster');
@@ -391,7 +422,7 @@ ${sharedScript}
       div.className = 'turn user';
       div.innerHTML = html;
       log.appendChild(div);
-      scrollDown();
+      scrollDown(true);
     }
 
     function startAssistant(id) {
@@ -400,7 +431,7 @@ ${sharedScript}
       div.innerHTML = '<div class="md"></div><div class="progress-line">Thinking…</div>';
       log.appendChild(div);
       turns.set(id, div);
-      scrollDown();
+      scrollDown(true);
     }
 
     function table(block) {
@@ -413,9 +444,11 @@ ${sharedScript}
     function endAssistant(m) {
       const div = turns.get(m.id);
       if (!div) return;
+      const shouldScroll = isNearBottom();
       const p = div.querySelector('.progress-line');
       if (p) p.remove();
       if (m.error) div.classList.add('error');
+      addCopyButtons(div);
       if (m.blocks && m.blocks.length) {
         const blocks = document.createElement('div');
         blocks.className = 'blocks';
@@ -434,7 +467,7 @@ ${sharedScript}
         note.textContent = m.note;
         div.appendChild(note);
       }
-      scrollDown();
+      if (shouldScroll) scrollDown(true);
     }
 
     function setBusy(value) {
@@ -495,7 +528,12 @@ ${sharedScript}
           break;
         case 'assistantUpdate': {
           const div = turns.get(m.id);
-          if (div) { div.querySelector('.md').innerHTML = m.html; scrollDown(); }
+          if (div) {
+            const stick = isNearBottom();
+            div.querySelector('.md').innerHTML = m.html;
+            addCopyButtons(div);
+            if (stick) scrollDown(true);
+          }
           break;
         }
         case 'progress': {

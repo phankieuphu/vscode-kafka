@@ -13,9 +13,13 @@ export interface DecodedField {
   error?: string;
 }
 
-/** Confluent wire format: magic byte 0, then a 4-byte big-endian schema id, then the payload. */
+/** Confluent wire format: magic byte 0, then a 4-byte big-endian schema id (> 0), then the payload. */
 export function schemaIdOf(buffer: Buffer): number | undefined {
-  return buffer.length >= 5 && buffer[0] === 0 ? buffer.readUInt32BE(1) : undefined;
+  if (buffer.length < 5 || buffer[0] !== 0) {
+    return undefined;
+  }
+  const id = buffer.readUInt32BE(1);
+  return id > 0 ? id : undefined;
 }
 
 /** True when `buffer` is valid UTF-8 without control characters other than whitespace. */
@@ -31,25 +35,27 @@ export function isPrintableUtf8(buffer: Buffer): boolean {
 
 /** JSON text for a decoded record: Buffers become base64, bigints and Longs become strings. */
 export function toJsonText(value: unknown): string {
-  return JSON.stringify(
-    value,
-    function (this: unknown, _key, v: unknown) {
-      if (typeof v === "bigint") {
-        return v.toString();
-      }
-      if (v && typeof v === "object") {
-        const o = v as { type?: unknown; data?: unknown; low?: unknown; high?: unknown; unsigned?: unknown; toString?: () => string };
-        // Buffer.toJSON() has already run by the time the replacer sees it.
-        if (o.type === "Buffer" && Array.isArray(o.data)) {
-          return Buffer.from(o.data as number[]).toString("base64");
+  return (
+    JSON.stringify(
+      value,
+      function (this: unknown, _key, v: unknown) {
+        if (typeof v === "bigint") {
+          return v.toString();
         }
-        if (typeof o.low === "number" && typeof o.high === "number" && typeof o.unsigned === "boolean" && o.toString) {
-          return o.toString();
+        if (v && typeof v === "object") {
+          const o = v as { type?: unknown; data?: unknown; low?: unknown; high?: unknown; unsigned?: unknown; toString?: () => string };
+          // Buffer.toJSON() has already run by the time the replacer sees it.
+          if (o.type === "Buffer" && Array.isArray(o.data)) {
+            return Buffer.from(o.data as number[]).toString("base64");
+          }
+          if (typeof o.low === "number" && typeof o.high === "number" && typeof o.unsigned === "boolean" && o.toString) {
+            return o.toString();
+          }
         }
-      }
-      return v;
-    },
-    2,
+        return v;
+      },
+      2,
+    ) ?? "null"
   );
 }
 

@@ -6,8 +6,8 @@ const DEFAULT_MAX_OUTPUT = 4096;
 
 type GeminiPart =
   | { text: string }
-  | { functionCall: { name: string; args: Record<string, unknown> }; thoughtSignature?: string }
-  | { functionResponse: { name: string; response: { content: string } } };
+  | { functionCall: { id?: string; name: string; args: Record<string, unknown> }; thoughtSignature?: string }
+  | { functionResponse: { id?: string; name: string; response: { content: string } } };
 
 function toGemini(message: AiMessage): { role: "user" | "model"; parts: GeminiPart[] } {
   const parts: GeminiPart[] = [];
@@ -18,11 +18,11 @@ function toGemini(message: AiMessage): { role: "user" | "model"; parts: GeminiPa
       }
     } else if (part.type === "toolCall") {
       parts.push({
-        functionCall: { name: part.name, args: part.input },
+        functionCall: { ...(part.id ? { id: part.id } : {}), name: part.name, args: part.input },
         ...(part.signature ? { thoughtSignature: part.signature } : {}),
       });
     } else {
-      parts.push({ functionResponse: { name: part.name, response: { content: part.content } } });
+      parts.push({ functionResponse: { ...(part.id ? { id: part.id } : {}), name: part.name, response: { content: part.content } } });
     }
   }
   return { role: message.role === "assistant" ? "model" : "user", parts };
@@ -43,9 +43,21 @@ export function geminiSchema(schema: ToolInputSchema): Record<string, unknown> {
 
 /** The generateContent request body for `request`. */
 export function geminiBody(request: AiRequest): Record<string, unknown> {
+  const contents: Array<{ role: "user" | "model"; parts: GeminiPart[] }> = [];
+  for (const mapped of request.messages.map(toGemini)) {
+    if (mapped.parts.length === 0) {
+      continue;
+    }
+    const prev = contents[contents.length - 1];
+    if (prev && prev.role === mapped.role) {
+      prev.parts.push(...mapped.parts);
+    } else {
+      contents.push(mapped);
+    }
+  }
   const body: Record<string, unknown> = {
     systemInstruction: { parts: [{ text: request.system }] },
-    contents: request.messages.map(toGemini).filter((c) => c.parts.length > 0),
+    contents,
     generationConfig: { maxOutputTokens: request.maxOutputTokens ?? DEFAULT_MAX_OUTPUT },
   };
   if (request.tools?.length) {

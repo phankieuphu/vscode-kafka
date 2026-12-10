@@ -27,7 +27,7 @@ type Format = { key: MessageFormat; value: MessageFormat };
 type ProduceMessage = {
   command: "produce";
   key: string;
-  value: string;
+  value: string | null;
   partition: number | null;
   headers: Record<string, string>;
   valueSubject: string | null;
@@ -50,6 +50,8 @@ type WebviewInMessage =
   | { command: "copyKcat"; message: ConsumedMessage }
   | { command: "export"; messages: ConsumedMessage[] }
   | { command: "importBatch" }
+  | { command: "replay"; messages: ConsumedMessage[] }
+  | { command: "diffMessages"; left: ConsumedMessage; right: ConsumedMessage }
   | { command: "listSubjects" }
   | { command: "saveTemplate"; template: ProduceTemplate }
   | { command: "deleteTemplate"; name: string }
@@ -59,6 +61,31 @@ type WebviewInMessage =
   | ProduceMessage;
 
 const TEMPLATE_KEY = "kafka-manager.templates";
+const DIFF_SCHEME = "kafka-manager-diff";
+const diffDocs = new Map<string, string>();
+let diffProviderRegistered = false;
+
+function ensureDiffProvider(): void {
+  if (diffProviderRegistered) {
+    return;
+  }
+  diffProviderRegistered = true;
+  vscode.workspace.registerTextDocumentContentProvider(DIFF_SCHEME, {
+    provideTextDocumentContent: (uri) => diffDocs.get(uri.toString()) ?? "",
+  });
+}
+
+function formatDiffContent(msg: ConsumedMessage): string {
+  let body = msg.value ?? "null";
+  if (msg.value !== null) {
+    try {
+      body = JSON.stringify(JSON.parse(msg.value), null, 2);
+    } catch {
+      // Keep raw text when not JSON.
+    }
+  }
+  return body;
+}
 
 /**
  * One webview panel per (cluster, topic). Reused if already open instead of
@@ -72,22 +99,34 @@ export class TopicPanel {
   private readonly panel: vscode.WebviewPanel;
   private readonly subscriptions: vscode.Disposable[] = [];
   private tailHandle: { stop: () => Promise<void> } | undefined;
+  private tailBuffer: ConsumedMessage[] = [];
+  private tailFlushTimer: NodeJS.Timeout | undefined;
   private browseCancel: vscode.CancellationTokenSource | undefined;
   private disposed = false;
+  private ready = false;
+  private pendingFocusProduce = false;
 
   static setStorage(storage: vscode.Memento): void {
     TopicPanel.storage = storage;
   }
 
+  static closeFor(clusterId: string, topic: string): void {
+    TopicPanel.panels.get(`${clusterId}:${topic}`)?.panel.dispose();
+  }
+
   static createOrShow(
     manager: ClusterManager,
     cluster: ClusterConfig,
-    topic: string
+    topic: string,
+    options?: { focusProduce?: boolean },
   ): void {
     const key = `${cluster.id}:${topic}`;
     const existing = TopicPanel.panels.get(key);
     if (existing) {
       existing.panel.reveal();
+      if (options?.focusProduce) {
+        existing.focusProduce();
+      }
       return;
     }
 
@@ -99,7 +138,18 @@ export class TopicPanel {
     );
 
     const instance = new TopicPanel(panel, manager, cluster, topic, key);
+    if (options?.focusProduce) {
+      instance.pendingFocusProduce = true;
+    }
     TopicPanel.panels.set(key, instance);
+  }
+
+  private focusProduce(): void {
+    if (this.ready) {
+      this.post({ command: "focusProduce" });
+    } else {
+      this.pendingFocusProduce = true;
+    }
   }
 
   private constructor(
@@ -124,6 +174,7 @@ export class TopicPanel {
           if (status !== "connected") {
             // The manager already stopped the consumer; reflect it in the UI.
             this.tailHandle = undefined;
+            this.flushTailBuffer();
             this.browseCancel?.cancel();
             this.post({ command: "tailState", running: false });
           }
@@ -170,9 +221,14 @@ export class TopicPanel {
   private async handleMessage(message: WebviewInMessage): Promise<void> {
     switch (message.command) {
       case "ready":
+        this.ready = true;
         void this.postAi();
         this.postConnection();
         this.postTemplates();
+        if (this.pendingFocusProduce) {
+          this.pendingFocusProduce = false;
+          this.post({ command: "focusProduce" });
+        }
         await this.loadDetails();
         break;
       case "connect":
@@ -219,6 +275,12 @@ export class TopicPanel {
         break;
       case "importBatch":
         await this.importBatch();
+        break;
+      case "replay":
+        await this.replayMessages(message.messages);
+        break;
+      case "diffMessages":
+        await this.diffMessages(message.left, message.right);
         break;
       case "listSubjects":
         await this.listSubjects();
@@ -392,12 +454,28 @@ export class TopicPanel {
       const expand = (text: string) => expandTemplate(text, { seq, now });
       return {
         key: expand(message.key),
-        value: expand(message.value),
+        value: message.value === null ? null : expand(message.value),
         partition: message.partition ?? undefined,
         headers: Object.fromEntries(Object.entries(message.headers).map(([k, v]) => [k, expand(v)])),
-        valueSubject: message.valueSubject ?? undefined,
+        valueSubject: message.value === null ? undefined : (message.valueSubject ?? undefined),
       };
     };
+    const sleepCancelable = (ms: number, token: vscode.CancellationToken) =>
+      new Promise<void>((resolve) => {
+        if (token.isCancellationRequested) {
+          resolve();
+          return;
+        }
+        const t = setTimeout(() => {
+          sub.dispose();
+          resolve();
+        }, ms);
+        const sub = token.onCancellationRequested(() => {
+          clearTimeout(t);
+          sub.dispose();
+          resolve();
+        });
+      });
     try {
       if (count === 1) {
         await this.manager.produce(this.cluster, this.topic, build(1));
@@ -418,7 +496,7 @@ export class TopicPanel {
               done = i;
               progress.report({ increment: 100 / count, message: `${i} / ${count}` });
               if (i < count) {
-                await new Promise((resolve) => setTimeout(resolve, delayMs));
+                await sleepCancelable(delayMs, token);
               }
             }
             return done;
@@ -428,7 +506,7 @@ export class TopicPanel {
       }
       this.post({ command: "produced", ok: true });
       if (count === 1) {
-        this.post({ command: "status", text: `Sent message to "${this.topic}" at ${new Date().toLocaleTimeString()}.` });
+        this.post({ command: "status", text: `Sent ${message.value === null ? "tombstone" : "message"} to "${this.topic}" at ${new Date().toLocaleTimeString()}.` });
       }
     } catch (error) {
       this.post({ command: "produced", ok: false });
@@ -482,12 +560,89 @@ export class TopicPanel {
     }
   }
 
+  private async replayMessages(messages: ConsumedMessage[]): Promise<void> {
+    if (messages.length === 0) {
+      this.post({ command: "status", text: "No messages to replay.", error: true });
+      return;
+    }
+    let topics;
+    try {
+      topics = await this.manager.listTopics(this.cluster);
+    } catch (error) {
+      this.post({ command: "status", text: `Failed to list topics: ${describeError(error)}`, error: true });
+      return;
+    }
+    const target = await vscode.window.showQuickPick(
+      topics
+        .map((t) => ({ label: t.name, description: t.name === this.topic ? "current topic" : `${t.partitions.length} partition(s)` }))
+        .sort((a, b) => a.label.localeCompare(b.label)),
+      { title: `Replay ${messages.length} message(s) to topic…`, placeHolder: "Select destination topic" },
+    );
+    if (!target) {
+      return;
+    }
+    const confirm = await vscode.window.showWarningMessage(
+      `Replay ${messages.length} message(s) from "${this.topic}" to "${target.label}" on "${this.cluster.name}"?`,
+      { modal: true, detail: "Keys and headers are preserved; partitions are assigned by the broker/key." },
+      "Replay",
+    );
+    if (confirm !== "Replay") {
+      return;
+    }
+    const records = messages.map((m) => ({
+      key: m.key ?? undefined,
+      value: m.value,
+      headers: m.headers && Object.keys(m.headers).length > 0 ? m.headers : undefined,
+    }));
+    try {
+      const sent = await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: `Replaying to "${target.label}"`, cancellable: true },
+        (progress, token) => {
+          let last = 0;
+          return this.manager.produceBatch(this.cluster, target.label, records, (n) => {
+            progress.report({ increment: ((n - last) / records.length) * 100, message: `${n} / ${records.length}` });
+            last = n;
+          }, token);
+        },
+      );
+      this.post({ command: "status", text: `Replayed ${sent} of ${records.length} message(s) to "${target.label}".` });
+      if (target.label === this.topic) {
+        void this.loadDetails();
+      }
+    } catch (error) {
+      this.post({ command: "status", text: `Replay failed: ${describeError(error)}`, error: true });
+    }
+  }
+
+  private async diffMessages(left: ConsumedMessage, right: ConsumedMessage): Promise<void> {
+    ensureDiffProvider();
+    const ext = left.valueEncoding === "json" || right.valueEncoding === "json" ? "json" : "txt";
+    const id = Date.now();
+    const leftUri = vscode.Uri.parse(`${DIFF_SCHEME}:/${encodeURIComponent(this.topic)}-p${left.partition}-o${left.offset}-${id}.${ext}`);
+    const rightUri = vscode.Uri.parse(`${DIFF_SCHEME}:/${encodeURIComponent(this.topic)}-p${right.partition}-o${right.offset}-${id}.${ext}`);
+    diffDocs.set(leftUri.toString(), formatDiffContent(left));
+    diffDocs.set(rightUri.toString(), formatDiffContent(right));
+    // Cap in-memory diff cache.
+    while (diffDocs.size > 40) {
+      const oldest = diffDocs.keys().next().value;
+      if (oldest) {
+        diffDocs.delete(oldest);
+      }
+    }
+    await vscode.commands.executeCommand(
+      "vscode.diff",
+      leftUri,
+      rightUri,
+      `${this.topic}: p${left.partition}@${left.offset} ↔ p${right.partition}@${right.offset}`,
+    );
+  }
+
   private async listSubjects(): Promise<void> {
     try {
       const registry = await this.manager.getSchemaRegistry(this.cluster, true);
-      this.post({ command: "subjects", subjects: registry ? await registry.listSubjects() : [] });
+      this.post({ command: "subjects", ok: true, subjects: registry ? await registry.listSubjects() : [] });
     } catch (error) {
-      this.post({ command: "subjects", subjects: [] });
+      this.post({ command: "subjects", ok: false, subjects: [] });
       this.post({ command: "status", text: `Couldn't list Schema Registry subjects: ${describeError(error)}`, error: true });
     }
   }
@@ -533,6 +688,18 @@ export class TopicPanel {
 
   // ---- Reading ------------------------------------------------------------------------
 
+  private flushTailBuffer(): void {
+    if (this.tailFlushTimer) {
+      clearTimeout(this.tailFlushTimer);
+      this.tailFlushTimer = undefined;
+    }
+    if (this.tailBuffer.length > 0) {
+      const batch = this.tailBuffer;
+      this.tailBuffer = [];
+      this.post({ command: "messages", items: batch.reverse(), mode: "prepend" });
+    }
+  }
+
   private async startTail(format: Format): Promise<void> {
     if (this.tailHandle) {
       await this.stopTail();
@@ -541,9 +708,17 @@ export class TopicPanel {
       this.tailHandle = await this.manager.startTail(
         this.cluster,
         this.topic,
-        (msg) => this.post({ command: "messages", items: [msg], mode: "prepend" }),
+        (msg) => {
+          this.tailBuffer.push(msg);
+          if (this.tailBuffer.length >= 200) {
+            this.flushTailBuffer();
+          } else {
+            this.tailFlushTimer ??= setTimeout(() => this.flushTailBuffer(), 100);
+          }
+        },
         (error) => {
           this.tailHandle = undefined;
+          this.flushTailBuffer();
           this.post({ command: "tailState", running: false });
           this.post({ command: "status", text: `Tail error: ${describeError(error)}`, error: true });
         },
@@ -559,6 +734,7 @@ export class TopicPanel {
   private async stopTail(): Promise<void> {
     const handle = this.tailHandle;
     this.tailHandle = undefined;
+    this.flushTailBuffer();
     if (handle) {
       await handle.stop();
     }
@@ -582,7 +758,7 @@ export class TopicPanel {
       const what = request.search
         ? `Found ${result.messages.length} match(es) for "${request.search}" in ${result.scanned} scanned message(s)`
         : `Loaded ${result.messages.length} message(s)`;
-      const why = cancel.token.isCancellationRequested ? " (cancelled)" : result.truncated ? " (stopped at the time limit)" : "";
+      const why = cancel.token.isCancellationRequested ? " (cancelled)" : result.truncated ? " (limit reached)" : "";
       this.post({ command: "status", text: `${what}${why} at ${new Date().toLocaleTimeString()}.` });
     } catch (error) {
       this.post({ command: "status", text: `Failed to load messages: ${describeError(error)}`, error: true });
@@ -623,6 +799,11 @@ export class TopicPanel {
     this.disposed = true;
     TopicPanel.panels.delete(this.key);
     this.browseCancel?.cancel();
+    if (this.tailFlushTimer) {
+      clearTimeout(this.tailFlushTimer);
+      this.tailFlushTimer = undefined;
+    }
+    this.tailBuffer = [];
     if (this.tailHandle) {
       this.tailHandle.stop().catch(() => undefined);
     }
@@ -649,9 +830,11 @@ ${disconnectedBannerCss}
   header.page { padding: 14px 20px 12px; margin: 0; }
   .view { flex-grow: 1; min-height: 0; overflow: auto; }
   #messagesView { display: flex; overflow: hidden; }
-  .list { flex-grow: 1; min-width: 0; display: flex; flex-direction: column; border-right: 1px solid var(--border); }
+  .list { flex-grow: 1; min-width: 0; display: flex; flex-direction: column; }
+  .splitter { width: 5px; flex: none; cursor: col-resize; background: transparent; border-left: 1px solid var(--border); transition: background .15s; }
+  .splitter:hover, .splitter.dragging { background: var(--vscode-focusBorder); }
   .list > .toolbar { padding: 8px 20px; border-bottom: 1px solid var(--border); }
-  .list .statusline { padding: 6px 20px; display: flex; justify-content: space-between; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .statusline { padding: 5px 20px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; gap: 8px; align-items: center; flex-wrap: wrap; flex: none; }
   .rows { flex-grow: 1; overflow: auto; }
   .rows table { table-layout: fixed; }
   .rows th { position: sticky; top: 0; background: var(--vscode-editor-background); z-index: 1; }
@@ -659,7 +842,7 @@ ${disconnectedBannerCss}
   .rows th:first-child, .rows td:first-child { padding-left: 20px; }
   .pager { display: flex; justify-content: center; gap: 8px; padding: 8px; }
   td.key { color: var(--vscode-debugTokenExpression-name, var(--vscode-textLink-foreground)); }
-  aside { width: 440px; flex-shrink: 0; overflow: auto; display: flex; flex-direction: column; }
+  aside { width: 440px; min-width: 280px; max-width: 75vw; flex-shrink: 0; overflow: auto; display: flex; flex-direction: column; }
   aside section { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
   aside section + section { border-top: 1px solid var(--border); }
   .kv { display: grid; grid-template-columns: 70px minmax(0, 1fr); row-gap: 4px; font-size: 12px; }
@@ -680,7 +863,7 @@ ${disconnectedBannerCss}
   .live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--crit); }
   .config-input { width: 100%; }
   tr.changed td { background: color-mix(in srgb, var(--warn) 12%, transparent); }
-  @media (max-width: 900px) { #messagesView { flex-direction: column; overflow: auto; } aside { width: auto; } .list { border-right: none; min-height: 420px; } }
+  @media (max-width: 900px) { #messagesView { flex-direction: column; overflow: auto; } .splitter { display: none; } aside { width: auto; max-width: none; } .list { min-height: 420px; } }
 </style>
 </head>
 <body>
@@ -696,7 +879,8 @@ ${disconnectedBannerCss}
       <button role="tab" aria-selected="false" data-tab="configView">Configuration</button>
     </div>
   </header>
-  <div class="progress" id="progress"></div>
+  <div class="progress" id="progress" aria-hidden="true"></div>
+  <div class="statusline sub"><span id="status" role="status">Choose Load to read messages, or switch to Live tail.</span><span id="countNote"></span></div>
 
   <div class="view" id="messagesView" role="tabpanel">
     <section class="list" aria-label="Messages">
@@ -728,6 +912,11 @@ ${disconnectedBannerCss}
         <select id="valueFormat" title="How values are decoded">${formats}</select>
       </div>
       <div class="toolbar" style="padding:8px 20px;border-bottom:1px solid var(--border)">
+        <select id="filterMode" aria-label="Filter mode" title="Filter loaded messages by substring, regular expression, or JSONPath (e.g. $.status == &quot;FAILED&quot;)">
+          <option value="text">Text</option>
+          <option value="regex">Regex</option>
+          <option value="jsonpath">JSONPath</option>
+        </select>
         <label style="display:flex;flex-grow:1;min-width:160px"><span class="sr-only">Filter or search key, value and headers</span><input type="search" id="search" placeholder="Filter loaded messages (key, value, headers)" style="flex-grow:1" /></label>
         <span id="searchControls" class="toolbar" data-needs-connection>
           <button class="secondary" id="searchBtn" title="Scan the topic from the chosen start for messages containing this text">Search topic</button>
@@ -735,10 +924,10 @@ ${disconnectedBannerCss}
         </span>
         <button class="secondary" id="cancelBtn" hidden>Cancel</button>
         <button class="secondary" id="inferSchemaBtn" hidden title="Propose a JSON Schema, Avro schema and produce template from the loaded messages (AI)">${sparkleIcon}Infer schema</button>
+        <button class="secondary" id="replayAllBtn" data-needs-connection title="Replay the shown messages to another topic (e.g. from a DLQ)">Replay…</button>
         <button class="secondary" id="exportBtn" title="Save the messages shown as JSON or NDJSON">Export…</button>
         <button class="secondary" id="clearBtn">Clear</button>
       </div>
-      <div class="statusline sub"><span id="status" role="status">Choose Load to read messages, or switch to Live tail.</span><span id="countNote"></span></div>
       <div class="rows">
         <div class="pager" id="newerPager" hidden data-needs-connection><button class="small secondary" id="newerBtn">Load newer</button></div>
         <table>
@@ -751,11 +940,16 @@ ${disconnectedBannerCss}
       </div>
     </section>
 
-    <aside>
+    <div class="splitter" id="splitter" role="separator" aria-orientation="vertical" aria-label="Resize detail pane"></div>
+
+    <aside id="sidePane">
       <section aria-labelledby="detailTitle">
         <div class="section-head" style="margin:0">
           <h2 id="detailTitle">Message</h2>
           <div class="toolbar" id="detailActions" hidden>
+            <button class="small secondary" id="rawToggleBtn" title="Toggle pretty JSON vs raw text">Raw</button>
+            <button class="small secondary" id="diffBtn" title="Compare two messages in VS Code Diff Editor">Compare</button>
+            <button class="small secondary" id="replayOneBtn" data-needs-connection title="Replay this message to another topic">Replay…</button>
             <button class="icon" id="copyBtn" aria-label="Copy value" title="Copy value">${icons.copy}</button>
             <button class="icon" id="kcatBtn" aria-label="Copy as kcat command" title="Copy as kcat command">$</button>
             <button class="icon" id="resendBtn" aria-label="Load into produce form" title="Load into produce form">${icons.resend}</button>
@@ -779,7 +973,11 @@ ${disconnectedBannerCss}
           <label class="field">Key (optional)<input type="text" class="mono" id="pKey" /></label>
           <label class="field">Partition<select id="pPartition"><option value="">Auto (by key)</option></select></label>
         </div>
-        <label class="field">Value<textarea id="pValue" rows="6" placeholder='{ "id": "{{uuid}}", "at": "{{now}}" }'></textarea></label>
+        <div class="toolbar" style="justify-content:space-between">
+          <label class="inline" for="pValue" style="color:var(--muted)">Value</label>
+          <label class="inline" title="Send a null value (tombstone) for log-compacted topics"><input type="checkbox" id="pTombstone" /> Tombstone (null)</label>
+        </div>
+        <textarea id="pValue" rows="6" placeholder='{ "id": "{{uuid}}", "at": "{{now}}" }'></textarea>
         <label class="field" id="subjectWrap" hidden>Encode value with schema
           <select id="pSubject"><option value="">No — send the text as-is</option></select></label>
         <div id="headers" class="stack" style="gap:6px"></div>
@@ -828,8 +1026,10 @@ ${sharedScript}
 ${disconnectedBannerScript}
     const MAX_ROWS = 5000;
     const state = {
-      details: null, config: null, messages: [], selected: null, live: false, tailing: false, since: '', received: 0, tailStart: 0,
-      lastRequest: null, configEdits: {}, templates: [], connection: 'disconnected', clusterName: ${scriptValue(this.cluster.name)}, hasRegistry: false, subjectsLoaded: false,
+      details: null, config: null, messages: [], selected: null, diffBase: null, showRaw: false,
+      live: false, tailing: false, since: '', received: 0, tailStart: 0,
+      lastRequest: null, configEdits: {}, templates: [], connection: 'disconnected',
+      clusterName: ${scriptValue(this.cluster.name)}, hasRegistry: false, subjectsLoaded: false,
     };
 
     function fmtTime(ts) {
@@ -841,6 +1041,11 @@ ${disconnectedBannerScript}
       return isNaN(d) ? '' : d.toLocaleString() + '.' + String(d.getMilliseconds()).padStart(3, '0');
     }
     function oneLine(text) { return text == null ? 'null' : String(text).replace(/\\s+/g, ' '); }
+    function toLocalInput(date) {
+      const pad = (n) => String(n).padStart(2, '0');
+      return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + 'T' +
+        pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds());
+    }
 
     function highlightJson(text) {
       let parsed;
@@ -880,9 +1085,19 @@ ${disconnectedBannerScript}
     }
 
     function humanMs(ms) {
+      if (!Number.isFinite(ms) || ms < 0) return String(ms) + 'ms';
+      if (ms < 1000) return ms + 'ms';
       const units = [['d', 86400000], ['h', 3600000], ['m', 60000], ['s', 1000]];
-      for (const [u, n] of units) if (ms >= n && ms % n === 0) return ms / n + u;
-      return ms + 'ms';
+      const parts = [];
+      let rem = ms;
+      for (const [u, n] of units) {
+        if (rem >= n) {
+          parts.push(Math.floor(rem / n) + u);
+          rem %= n;
+        }
+        if (parts.length === 2) break;
+      }
+      return parts.join(' ') || ms + 'ms';
     }
 
     function renderPartitionOptions() {
@@ -916,15 +1131,19 @@ ${disconnectedBannerScript}
         '<th class="num">Earliest</th><th class="num">Latest</th><th class="num">Messages</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>';
     }
 
+    function updateConfigActions() {
+      const editCount = Object.keys(state.configEdits).length;
+      $('configActions').hidden = editCount === 0;
+      $('saveConfigBtn').textContent = 'Save ' + editCount + ' change' + (editCount === 1 ? '' : 's') + '…';
+    }
+
     function renderConfig(error) {
       if (!state.config) {
         $('configBody').innerHTML = '<div class="empty">' + esc(error ? 'Could not load configuration: ' + error : 'Loading configuration…') + '</div>';
         return;
       }
       const edits = state.configEdits;
-      const editCount = Object.keys(edits).length;
-      $('configActions').hidden = editCount === 0;
-      $('saveConfigBtn').textContent = 'Save ' + editCount + ' change' + (editCount === 1 ? '' : 's') + '…';
+      updateConfigActions();
       const q = $('configFilter').value.trim().toLowerCase();
       const all = $('showDefaults').checked;
       const list = state.config.filter((e) => (all || !e.isDefault || e.name in edits) && (!q || e.name.includes(q) || String(e.value).toLowerCase().includes(q)));
@@ -951,15 +1170,84 @@ ${disconnectedBannerScript}
         }).join('') + '</tbody></table>';
     }
 
-    // ---- Messages -------------------------------------------------------------
+    // ---- Messages & JSONPath / Regex filtering --------------------------------
+
+    function evalJsonPath(obj, pathExpr) {
+      const clean = pathExpr.trim().replace(/^\\$\\.?/, '');
+      if (!clean) return obj;
+      const tokens = [];
+      const re = /([^.\\[\\]]+)|\\[(\\d+|'[^']*'|"[^"]*")\\]/g;
+      let match;
+      while ((match = re.exec(clean)) !== null) {
+        if (match[1] !== undefined) tokens.push(match[1]);
+        else if (match[2] !== undefined) {
+          const raw = match[2];
+          tokens.push((raw.startsWith('"') || raw.startsWith("'")) ? raw.slice(1, -1) : Number(raw));
+        }
+      }
+      let cur = obj;
+      for (const t of tokens) {
+        if (cur == null || typeof cur !== 'object') return undefined;
+        cur = cur[t];
+      }
+      return cur;
+    }
+
+    function matchesJsonPath(valueText, expr) {
+      if (valueText == null) return false;
+      let parsed;
+      try { parsed = JSON.parse(valueText); } catch { return false; }
+      const cmp = expr.match(/^(\\$[^=!<>\\s]+)\\s*(==|!=|>=|<=|>|<|contains)\\s*(.+)$/i);
+      if (!cmp) {
+        return evalJsonPath(parsed, expr) !== undefined;
+      }
+      const actual = evalJsonPath(parsed, cmp[1]);
+      if (actual === undefined) return false;
+      const op = cmp[2].toLowerCase();
+      let expectedRaw = cmp[3].trim();
+      let expected = expectedRaw;
+      try { expected = JSON.parse(expectedRaw); } catch {
+        if ((expectedRaw.startsWith("'") && expectedRaw.endsWith("'")) || (expectedRaw.startsWith('"') && expectedRaw.endsWith('"'))) {
+          expected = expectedRaw.slice(1, -1);
+        }
+      }
+      if (op === 'contains') return String(actual).toLowerCase().includes(String(expected).toLowerCase());
+      if (op === '==') return actual === expected || String(actual) === String(expected);
+      if (op === '!=') return actual !== expected && String(actual) !== String(expected);
+      const aNum = Number(actual), eNum = Number(expected);
+      if (!Number.isFinite(aNum) || !Number.isFinite(eNum)) return false;
+      if (op === '>') return aNum > eNum;
+      if (op === '>=') return aNum >= eNum;
+      if (op === '<') return aNum < eNum;
+      if (op === '<=') return aNum <= eNum;
+      return false;
+    }
 
     function visibleMessages() {
       const partition = $('partitionFilter').value;
-      const q = $('search').value.trim().toLowerCase();
-      return state.messages.filter((m) =>
-        (partition === '' || String(m.partition) === partition) &&
-        (!q || String(m.key ?? '').toLowerCase().includes(q) || String(m.value ?? '').toLowerCase().includes(q) ||
-          Object.values(m.headers || {}).some((v) => String(v).toLowerCase().includes(q))));
+      const rawQ = $('search').value.trim();
+      const mode = $('filterMode').value;
+      let regex = null;
+      if (rawQ && mode === 'regex') {
+        try {
+          regex = new RegExp(rawQ, 'i');
+          $('search').style.borderColor = '';
+        } catch {
+          $('search').style.borderColor = 'var(--crit)';
+          return [];
+        }
+      } else {
+        $('search').style.borderColor = '';
+      }
+      const q = rawQ.toLowerCase();
+      return state.messages.filter((m) => {
+        if (partition !== '' && String(m.partition) !== partition) return false;
+        if (!rawQ) return true;
+        if (mode === 'jsonpath') return matchesJsonPath(m.value, rawQ);
+        const fields = [m.key ?? '', m.value ?? '', ...Object.keys(m.headers || {}), ...Object.values(m.headers || {})];
+        if (regex) return fields.some((f) => regex.test(String(f)));
+        return fields.some((f) => String(f).toLowerCase().includes(q));
+      });
     }
 
     function msgId(m) { return m.partition + ':' + m.offset; }
@@ -985,6 +1273,20 @@ ${disconnectedBannerScript}
       $('newerPager').hidden = !pageable;
     }
 
+    function updateDiffBtn(m) {
+      if (!m) return;
+      if (state.diffBase && msgId(state.diffBase) !== msgId(m)) {
+        $('diffBtn').textContent = 'Diff vs p' + state.diffBase.partition + '@' + state.diffBase.offset;
+        $('diffBtn').title = 'Open diff between p' + state.diffBase.partition + '@' + state.diffBase.offset + ' and this message';
+      } else if (state.diffBase && msgId(state.diffBase) === msgId(m)) {
+        $('diffBtn').textContent = 'Base set ✓';
+        $('diffBtn').title = 'Select another message to diff against this one (click again to cancel)';
+      } else {
+        $('diffBtn').textContent = 'Compare';
+        $('diffBtn').title = 'Mark this message as the diff base, then select another message to compare';
+      }
+    }
+
     function renderDetail() {
       const m = state.messages.find((x) => msgId(x) === state.selected);
       $('detailActions').hidden = !m;
@@ -992,6 +1294,8 @@ ${disconnectedBannerScript}
         const label = m.decodeError ? 'Explain the decode error with AI' : 'Explain this message with AI';
         $('aiExplainBtn').title = label;
         $('aiExplainBtn').setAttribute('aria-label', label);
+        $('rawToggleBtn').textContent = state.showRaw ? 'Pretty' : 'Raw';
+        updateDiffBtn(m);
       }
       if (!m) {
         $('detailTitle').textContent = 'Message';
@@ -1001,19 +1305,20 @@ ${disconnectedBannerScript}
       }
       $('detailTitle').textContent = 'Message · partition ' + m.partition + ' · offset ' + fmtBig(m.offset);
       const headers = Object.entries(m.headers || {});
-      const pretty = m.value == null ? null : highlightJson(m.value);
+      const pretty = !state.showRaw && m.value != null ? highlightJson(m.value) : null;
       const schema = (s) => s ? 'schema ' + s.id + (s.subject ? ' · ' + s.subject : '') + (s.type !== 'UNKNOWN' ? ' · ' + s.type : '') : '';
       $('detail').className = 'stack';
       $('detail').style.gap = '10px';
       $('detail').innerHTML = '<div class="kv">' +
         '<span>Key</span><span class="mono key" style="color:var(--vscode-debugTokenExpression-name)">' + esc(m.key == null ? 'null' : m.key) +
+          (m.key != null ? ' <a data-copy-field="key" title="Copy key" style="font-size:11px;margin-left:6px">copy</a>' : '') +
           (m.keyEncoding && m.keyEncoding !== 'utf-8' && m.keyEncoding !== 'null' ? ' <span class="muted">(' + esc(m.keyEncoding) + (m.keySchema ? ', ' + esc(schema(m.keySchema)) : '') + ')</span>' : '') + '</span>' +
         '<span>Time</span><span>' + esc(fmtDateTime(m.timestamp)) + '</span>' +
-        '<span>Headers</span><span class="mono">' + (headers.length ? headers.map(([k, v]) => esc(k + '=' + v)).join(' · ') : '<span class="muted">none</span>') + '</span>' +
+        '<span>Headers</span><span class="mono">' + (headers.length ? headers.map(([k, v]) => esc(k + '=' + v)).join(' · ') + ' <a data-copy-field="headers" title="Copy headers as JSON" style="font-size:11px;margin-left:6px">copy</a>' : '<span class="muted">none</span>') + '</span>' +
         '<span>Format</span><span>' + esc(m.valueEncoding || 'utf-8') + (m.valueSchema ? ' · ' + esc(schema(m.valueSchema)) : '') + '</span>' +
         '<span>Size</span><span>' + fmt.format(m.size ?? new TextEncoder().encode(m.value || '').length) + ' bytes</span></div>' +
         (m.decodeError ? '<div class="alert warn">' + esc(m.decodeError) + '</div>' : '') +
-        '<pre class="value">' + (pretty ?? (m.value == null ? '<span class="muted">null</span>' : esc(m.value))) + '</pre>';
+        '<pre class="value">' + (pretty ?? (m.value == null ? '<span class="muted">null (tombstone)</span>' : esc(m.value))) + '</pre>';
     }
 
     function updateStatusLine() {
@@ -1146,8 +1451,13 @@ ${disconnectedBannerScript}
     }
 
     function updateValidity() {
-      const text = $('pValue').value.trim();
       const el = $('validity');
+      if ($('pTombstone').checked) {
+        el.className = 'validity muted';
+        el.textContent = 'Tombstone (null value)';
+        return;
+      }
+      const text = $('pValue').value.trim();
       if (!text) { el.className = 'validity'; el.textContent = ''; return; }
       const looksJson = text.startsWith('{') || text.startsWith('[');
       if (!looksJson) { el.className = 'validity muted'; el.textContent = 'Plain text'; return; }
@@ -1163,10 +1473,18 @@ ${disconnectedBannerScript}
       }
     }
 
+    function setTombstone(on) {
+      $('pTombstone').checked = on;
+      $('pValue').disabled = on;
+      $('pSubject').disabled = on;
+      updateValidity();
+    }
+
     function send() {
-      const value = $('pValue').value;
-      if (!value) {
-        $('status').textContent = 'Message value is required.';
+      const tombstone = $('pTombstone').checked;
+      const value = tombstone ? null : $('pValue').value;
+      if (!tombstone && !value) {
+        $('status').textContent = 'Message value is required (or tick Tombstone for null).';
         $('status').classList.add('error');
         $('pValue').focus();
         return;
@@ -1175,7 +1493,7 @@ ${disconnectedBannerScript}
       const partition = $('pPartition').value;
       vscode.postMessage({
         command: 'produce', key: $('pKey').value, value, partition: partition === '' ? null : Number(partition), headers: readHeaders(),
-        valueSubject: $('pSubject').value || null, count: Number($('pCount').value) || 1, delayMs: Number($('pDelay').value) || 0,
+        valueSubject: tombstone ? null : ($('pSubject').value || null), count: Number($('pCount').value) || 1, delayMs: Number($('pDelay').value) || 0,
       });
     }
 
@@ -1189,6 +1507,7 @@ ${disconnectedBannerScript}
 
     function applyTemplate(t) {
       $('pKey').value = t.key || '';
+      setTombstone(false);
       $('pValue').value = t.value || '';
       $('pPartition').value = t.partition == null ? '' : String(t.partition);
       $('headers').innerHTML = '';
@@ -1202,13 +1521,38 @@ ${disconnectedBannerScript}
       updateValidity();
     }
 
+    function switchTab(tabId) {
+      document.querySelectorAll('[data-tab]').forEach((t) => t.setAttribute('aria-selected', String(t.dataset.tab === tabId)));
+      document.querySelectorAll('[role=tabpanel]').forEach((p) => { p.hidden = p.id !== tabId; });
+      if (tabId === 'configView' && !state.config) vscode.postMessage({ command: 'loadConfig' });
+    }
+
+    // ---- Resizable splitter ---------------------------------------------------
+    (() => {
+      const splitter = $('splitter');
+      const aside = $('sidePane');
+      let dragging = false;
+      splitter.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        dragging = true;
+        splitter.classList.add('dragging');
+      });
+      window.addEventListener('mousemove', (e) => {
+        if (!dragging) return;
+        const w = Math.max(280, Math.min(window.innerWidth * 0.75, window.innerWidth - e.clientX));
+        aside.style.width = w + 'px';
+      });
+      window.addEventListener('mouseup', () => {
+        if (!dragging) return;
+        dragging = false;
+        splitter.classList.remove('dragging');
+        vscode.setState({ ...(vscode.getState() || {}), sideWidth: aside.style.width });
+      });
+    })();
+
     // ---- Wiring -----------------------------------------------------------------
 
-    document.querySelectorAll('[data-tab]').forEach((tab) => tab.addEventListener('click', () => {
-      document.querySelectorAll('[data-tab]').forEach((t) => t.setAttribute('aria-selected', String(t === tab)));
-      document.querySelectorAll('[role=tabpanel]').forEach((p) => { p.hidden = p.id !== tab.dataset.tab; });
-      if (tab.dataset.tab === 'configView' && !state.config) vscode.postMessage({ command: 'loadConfig' });
-    }));
+    document.querySelectorAll('[data-tab]').forEach((tab) => tab.addEventListener('click', () => switchTab(tab.dataset.tab)));
 
     $('modeBrowse').addEventListener('click', () => state.live && setMode(false));
     $('modeLive').addEventListener('click', () => !state.live && setMode(true));
@@ -1216,10 +1560,22 @@ ${disconnectedBannerScript}
     $('start').addEventListener('change', () => {
       $('offsetWrap').hidden = $('start').value !== 'offset';
       $('timeWrap').hidden = $('start').value !== 'timestamp';
+      if ($('start').value === 'timestamp' && !$('startTime').value) {
+        $('startTime').value = toLocalInput(new Date(Date.now() - 3600_000));
+      }
     });
     $('loadBtn').addEventListener('click', load);
     $('searchBtn').addEventListener('click', searchTopic);
-    $('search').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !state.live) searchTopic(); });
+    $('search').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !state.live && $('filterMode').value === 'text') searchTopic(); });
+    $('filterMode').addEventListener('change', () => {
+      const mode = $('filterMode').value;
+      $('search').placeholder = mode === 'jsonpath'
+        ? 'JSONPath e.g. $.order.status == "FAILED" or $.amount > 100'
+        : mode === 'regex'
+          ? 'Regex filter on loaded messages (case-insensitive)'
+          : 'Filter loaded messages (key, value, headers)';
+      renderRows();
+    });
     $('cancelBtn').addEventListener('click', () => vscode.postMessage({ command: 'cancelBrowse' }));
     $('olderBtn').addEventListener('click', () => page(true));
     $('newerBtn').addEventListener('click', () => page(false));
@@ -1234,8 +1590,9 @@ ${disconnectedBannerScript}
         }
       });
     }
+    $('replayAllBtn').addEventListener('click', () => vscode.postMessage({ command: 'replay', messages: visibleMessages() }));
     $('exportBtn').addEventListener('click', () => vscode.postMessage({ command: 'export', messages: visibleMessages() }));
-    $('clearBtn').addEventListener('click', () => { state.messages = []; state.selected = null; state.lastRequest = null; renderRows(); renderDetail(); });
+    $('clearBtn').addEventListener('click', () => { state.messages = []; state.selected = null; state.diffBase = null; state.lastRequest = null; renderRows(); renderDetail(); });
     $('partitionFilter').addEventListener('change', renderRows);
     $('search').addEventListener('input', renderRows);
     $('configFilter').addEventListener('input', () => renderConfig());
@@ -1247,7 +1604,9 @@ ${disconnectedBannerScript}
       const entry = state.config.find((x) => x.name === name);
       if (input.value === (entry.value ?? '') && !(name in state.configEdits && state.configEdits[name] === null)) delete state.configEdits[name];
       else state.configEdits[name] = input.value;
-      renderConfig();
+      const tr = input.closest('tr');
+      if (tr) tr.classList.toggle('changed', name in state.configEdits);
+      updateConfigActions();
     });
     $('configBody').addEventListener('click', (e) => {
       const btn = e.target.closest('[data-reset]');
@@ -1264,6 +1623,7 @@ ${disconnectedBannerScript}
     });
     $('addPartitionsBtn').addEventListener('click', () => vscode.postMessage({ command: 'addPartitions' }));
     $('pValue').addEventListener('input', updateValidity);
+    $('pTombstone').addEventListener('change', (e) => setTombstone(e.target.checked));
     $('addHeader').addEventListener('click', () => addHeaderRow());
     $('pCount').addEventListener('input', () => { $('delayWrap').hidden = !(Number($('pCount').value) > 1); });
     $('sendBtn').addEventListener('click', send);
@@ -1290,9 +1650,39 @@ ${disconnectedBannerScript}
       if (name) vscode.postMessage({ command: 'deleteTemplate', name });
     });
     const selectedMessage = () => state.messages.find((x) => msgId(x) === state.selected);
+    $('rawToggleBtn').addEventListener('click', () => { state.showRaw = !state.showRaw; renderDetail(); });
+    $('diffBtn').addEventListener('click', () => {
+      const m = selectedMessage();
+      if (!m) return;
+      if (!state.diffBase) {
+        state.diffBase = m;
+        $('status').textContent = 'Diff base set to p' + m.partition + '@' + m.offset + '. Select another message and click Diff.';
+        $('status').classList.remove('error');
+        updateDiffBtn(m);
+      } else if (msgId(state.diffBase) === msgId(m)) {
+        state.diffBase = null;
+        updateDiffBtn(m);
+      } else {
+        vscode.postMessage({ command: 'diffMessages', left: state.diffBase, right: m });
+        state.diffBase = null;
+        updateDiffBtn(m);
+      }
+    });
+    $('replayOneBtn').addEventListener('click', () => {
+      const m = selectedMessage();
+      if (m) vscode.postMessage({ command: 'replay', messages: [m] });
+    });
     $('copyBtn').addEventListener('click', () => {
       const m = selectedMessage();
       if (m) vscode.postMessage({ command: 'copy', text: m.value ?? '' });
+    });
+    $('detail').addEventListener('click', (e) => {
+      const link = e.target.closest('[data-copy-field]');
+      if (!link) return;
+      const m = selectedMessage();
+      if (!m) return;
+      if (link.dataset.copyField === 'key') vscode.postMessage({ command: 'copy', text: m.key ?? '' });
+      else if (link.dataset.copyField === 'headers') vscode.postMessage({ command: 'copy', text: JSON.stringify(m.headers || {}, null, 2) });
     });
     $('aiExplainBtn').addEventListener('click', () => {
       const m = selectedMessage();
@@ -1312,17 +1702,25 @@ ${disconnectedBannerScript}
       const m = selectedMessage();
       if (!m) return;
       $('pKey').value = m.key ?? '';
+      setTombstone(m.value == null);
       $('pValue').value = m.value ?? '';
       $('headers').innerHTML = '';
       for (const [k, v] of Object.entries(m.headers || {})) addHeaderRow(k, v);
+      if (m.valueSchema && m.valueSchema.subject && state.hasRegistry) {
+        const subject = m.valueSchema.subject.replace(/ v\\d+$/, '');
+        if (![...$('pSubject').options].some((o) => o.value === subject)) $('pSubject').insertAdjacentHTML('beforeend', '<option>' + esc(subject) + '</option>');
+        $('pSubject').value = subject;
+      }
       updateValidity();
       $('pValue').focus();
     });
 
     function select(tr) {
       if (!tr) return;
+      const prev = $('rows').querySelector('tr.selected');
+      if (prev) prev.classList.remove('selected');
+      tr.classList.add('selected');
       state.selected = tr.dataset.id;
-      renderRows();
       renderDetail();
     }
     $('rows').addEventListener('click', (e) => select(e.target.closest('tr')));
@@ -1333,7 +1731,7 @@ ${disconnectedBannerScript}
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
         const next = e.key === 'ArrowDown' ? tr.nextElementSibling : tr.previousElementSibling;
-        if (next) { select(next); document.querySelector('tr[data-id="' + CSS.escape(next.dataset.id) + '"]').focus(); }
+        if (next) { select(next); next.focus(); }
       }
     });
     document.addEventListener('click', (e) => {
@@ -1342,6 +1740,7 @@ ${disconnectedBannerScript}
 
     const saved = vscode.getState() || {};
     if (saved.format) { $('keyFormat').value = saved.format.key; $('valueFormat').value = saved.format.value; }
+    if (saved.sideWidth) { $('sidePane').style.width = saved.sideWidth; }
 
     setInterval(updateStatusLine, 1000);
 
@@ -1351,10 +1750,15 @@ ${disconnectedBannerScript}
         case 'connection':
           state.connection = message.status;
           state.clusterName = message.clusterName;
+          if (state.hasRegistry !== message.hasRegistry) state.subjectsLoaded = false;
           state.hasRegistry = message.hasRegistry;
           $('clusterName').textContent = message.clusterName;
           $('subjectWrap').hidden = !message.hasRegistry;
           renderConnection(message.status, message.clusterName);
+          break;
+        case 'focusProduce':
+          switchTab('messagesView');
+          $('pValue').focus();
           break;
         case 'details':
           state.details = message.details;
@@ -1386,6 +1790,7 @@ ${disconnectedBannerScript}
           break;
         case 'loading':
           $('progress').classList.toggle('active', message.value);
+          $('progress').setAttribute('aria-hidden', String(!message.value));
           $('loadBtn').disabled = message.value;
           $('searchBtn').disabled = message.value;
           $('cancelBtn').hidden = !message.value;
@@ -1393,7 +1798,7 @@ ${disconnectedBannerScript}
         case 'produced':
           $('sendBtn').disabled = false;
           if (message.ok) {
-            if (!$('templateSelect').value) { $('pValue').value = ''; updateValidity(); }
+            if (!$('templateSelect').value) { $('pValue').value = ''; setTombstone(false); }
             vscode.postMessage({ command: 'refreshDetails' });
           }
           break;
@@ -1402,6 +1807,7 @@ ${disconnectedBannerScript}
           renderTemplates();
           break;
         case 'subjects': {
+          if (message.ok === false) state.subjectsLoaded = false;
           const current = $('pSubject').value;
           $('pSubject').innerHTML = '<option value="">No — send the text as-is</option>' + message.subjects.map((s) => '<option>' + esc(s) + '</option>').join('');
           $('pSubject').value = message.subjects.includes(current) ? current : '';

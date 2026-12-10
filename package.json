@@ -1,11 +1,19 @@
 {
   "name": "kafka-manager",
   "displayName": "Kafka Manager",
-  "description": "Manage Apache Kafka clusters from VS Code: browse topics and partitions, inspect consumer groups and lag, produce/tail messages, and explain problems with AI (Claude, GPT, Gemini, Ollama or Copilot).",
+  "description": "Free, open-source Kafka IDE in VS Code: Cluster Dashboard, live tail, JSONPath/Regex filter, Message Diff, DLQ Replay, Schema Registry Explorer, Lag Sparklines & BYOK AI (Claude, GPT, Gemini, Ollama, Copilot).",
   "publisher": "PatrickPhan",
-  "version": "0.4.0",
+  "version": "0.5.2",
   "icon": "resources/icon.png",
+  "galleryBanner": {
+    "color": "#1e1e1e",
+    "theme": "dark"
+  },
   "license": "MIT",
+  "homepage": "https://github.com/phankieuphu/vscode-kafka#readme",
+  "bugs": {
+    "url": "https://github.com/phankieuphu/vscode-kafka/issues"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/phankieuphu/vscode-kafka.git"
@@ -17,6 +25,18 @@
     "Other",
     "AI",
     "Chat"
+  ],
+  "keywords": [
+    "kafka",
+    "apache kafka",
+    "msk",
+    "confluent",
+    "consumer lag",
+    "ai",
+    "claude",
+    "gpt",
+    "gemini",
+    "ollama"
   ],
   "activationEvents": [],
   "main": "./dist/extension.js",
@@ -375,6 +395,11 @@
           "group": "navigation@3"
         },
         {
+          "command": "kafka-manager.toggleInternalTopics",
+          "when": "view == kafkaExplorer",
+          "group": "8_view@1"
+        },
+        {
           "command": "kafka-manager.toggleDevMode",
           "when": "view == kafkaExplorer",
           "group": "8_devMode@1"
@@ -412,18 +437,33 @@
           "group": "inline@1"
         },
         {
+          "command": "kafka-manager.toggleInternalTopics",
+          "when": "view == kafkaExplorer && viewItem == kafkaTopicsFolder",
+          "group": "2_view@1"
+        },
+        {
           "command": "kafka-manager.viewTopic",
-          "when": "view == kafkaExplorer && viewItem == kafkaTopic",
+          "when": "view == kafkaExplorer && viewItem =~ /^kafkaTopic(-pinned)?$/",
           "group": "inline@1"
         },
         {
           "command": "kafka-manager.produceMessage",
-          "when": "view == kafkaExplorer && viewItem == kafkaTopic",
+          "when": "view == kafkaExplorer && viewItem =~ /^kafkaTopic(-pinned)?$/",
           "group": "inline@2"
         },
         {
-          "command": "kafka-manager.deleteTopic",
+          "command": "kafka-manager.pinTopic",
           "when": "view == kafkaExplorer && viewItem == kafkaTopic",
+          "group": "2_pin@1"
+        },
+        {
+          "command": "kafka-manager.unpinTopic",
+          "when": "view == kafkaExplorer && viewItem == kafkaTopic-pinned",
+          "group": "2_pin@1"
+        },
+        {
+          "command": "kafka-manager.deleteTopic",
+          "when": "view == kafkaExplorer && viewItem =~ /^kafkaTopic(-pinned)?$/",
           "group": "1_modification"
         },
         {
@@ -433,18 +473,28 @@
         },
         {
           "command": "kafka-manager.viewConsumerGroup",
-          "when": "view == kafkaExplorer && viewItem =~ /^kafkaGroup(-watched)?$/",
+          "when": "view == kafkaExplorer && viewItem =~ /^kafkaGroup(-watched)?(-pinned)?$/",
           "group": "inline@1"
         },
         {
           "command": "kafka-manager.resetGroupOffsets",
-          "when": "view == kafkaExplorer && viewItem =~ /^kafkaGroup(-watched)?$/",
+          "when": "view == kafkaExplorer && viewItem =~ /^kafkaGroup(-watched)?(-pinned)?$/",
           "group": "1_modification"
         },
         {
           "command": "kafka-manager.deleteConsumerGroup",
-          "when": "view == kafkaExplorer && viewItem =~ /^kafkaGroup(-watched)?$/",
+          "when": "view == kafkaExplorer && viewItem =~ /^kafkaGroup(-watched)?(-pinned)?$/",
           "group": "1_modification"
+        },
+        {
+          "command": "kafka-manager.pinGroup",
+          "when": "view == kafkaExplorer && viewItem =~ /^kafkaGroup(-watched)?$/",
+          "group": "2_pin@1"
+        },
+        {
+          "command": "kafka-manager.unpinGroup",
+          "when": "view == kafkaExplorer && viewItem =~ /^kafkaGroup(-watched)?-pinned$/",
+          "group": "2_pin@1"
         },
         {
           "command": "kafka-manager.editGroupOffset",
@@ -465,6 +515,11 @@
           "command": "kafka-manager.updateClusterName",
           "when": "view == kafkaExplorer && viewItem =~ /^kafkaCluster-/",
           "group": "1_actions@3"
+        },
+        {
+          "command": "kafka-manager.editClusterBrokers",
+          "when": "view == kafkaExplorer && viewItem =~ /^kafkaCluster-/",
+          "group": "1_actions@3b"
         },
         {
           "command": "kafka-manager.editClusterSecurity",
@@ -503,18 +558,23 @@
         },
         {
           "command": "kafka-manager.watchGroupLag",
-          "when": "view == kafkaExplorer && viewItem =~ /^kafkaGroup(-watched)?$/",
+          "when": "view == kafkaExplorer && viewItem =~ /^kafkaGroup(-watched)?(-pinned)?$/",
           "group": "2_watch@1"
         },
         {
           "command": "kafka-manager.unwatchGroupLag",
-          "when": "view == kafkaExplorer && viewItem == kafkaGroup-watched",
+          "when": "view == kafkaExplorer && viewItem =~ /^kafkaGroup-watched(-pinned)?$/",
           "group": "2_watch@2"
         },
         {
           "command": "kafka-manager.configureSchemaRegistry",
           "when": "view == kafkaExplorer && viewItem =~ /^kafkaCluster-/",
           "group": "1_actions@5"
+        },
+        {
+          "command": "kafka-manager.openSchemaRegistry",
+          "when": "view == kafkaExplorer && viewItem == kafkaSchemaRegistry",
+          "group": "inline@1"
         },
         {
           "command": "kafka-manager.viewAcls",
@@ -553,12 +613,12 @@
         },
         {
           "command": "kafka-manager.explainLagWithAi",
-          "when": "view == kafkaExplorer && viewItem =~ /^kafkaGroup(-watched)?$/ && kafka-manager.aiEnabled",
+          "when": "view == kafkaExplorer && viewItem =~ /^kafkaGroup(-watched)?(-pinned)?$/ && kafka-manager.aiEnabled",
           "group": "4_ai@1"
         },
         {
           "command": "kafka-manager.explainTopicWithAi",
-          "when": "view == kafkaExplorer && viewItem == kafkaTopic && kafka-manager.aiEnabled",
+          "when": "view == kafkaExplorer && viewItem =~ /^kafkaTopic(-pinned)?$/ && kafka-manager.aiEnabled",
           "group": "4_ai@1"
         },
         {
@@ -597,6 +657,22 @@
           "when": "false"
         },
         {
+          "command": "kafka-manager.pinTopic",
+          "when": "false"
+        },
+        {
+          "command": "kafka-manager.unpinTopic",
+          "when": "false"
+        },
+        {
+          "command": "kafka-manager.pinGroup",
+          "when": "false"
+        },
+        {
+          "command": "kafka-manager.unpinGroup",
+          "when": "false"
+        },
+        {
           "command": "kafka-manager.deleteConsumerGroup",
           "when": "false"
         },
@@ -618,6 +694,10 @@
         },
         {
           "command": "kafka-manager.updateClusterName",
+          "when": "false"
+        },
+        {
+          "command": "kafka-manager.editClusterBrokers",
           "when": "false"
         },
         {
@@ -650,6 +730,10 @@
         },
         {
           "command": "kafka-manager.configureSchemaRegistry",
+          "when": "false"
+        },
+        {
+          "command": "kafka-manager.openSchemaRegistry",
           "when": "false"
         },
         {
@@ -829,6 +913,41 @@
       {
         "command": "kafka-manager.configureSchemaRegistry",
         "title": "Kafka: Configure Schema Registry…"
+      },
+      {
+        "command": "kafka-manager.openSchemaRegistry",
+        "title": "Kafka: Open Schema Registry",
+        "icon": "$(symbol-interface)"
+      },
+      {
+        "command": "kafka-manager.editClusterBrokers",
+        "title": "Kafka: Edit Bootstrap Servers…",
+        "icon": "$(server)"
+      },
+      {
+        "command": "kafka-manager.toggleInternalTopics",
+        "title": "Kafka: Toggle Internal Topics (__*)",
+        "icon": "$(eye)"
+      },
+      {
+        "command": "kafka-manager.pinTopic",
+        "title": "Kafka: Pin Topic",
+        "icon": "$(pin)"
+      },
+      {
+        "command": "kafka-manager.unpinTopic",
+        "title": "Kafka: Unpin Topic",
+        "icon": "$(pinned)"
+      },
+      {
+        "command": "kafka-manager.pinGroup",
+        "title": "Kafka: Pin Consumer Group",
+        "icon": "$(pin)"
+      },
+      {
+        "command": "kafka-manager.unpinGroup",
+        "title": "Kafka: Unpin Consumer Group",
+        "icon": "$(pinned)"
       },
       {
         "command": "kafka-manager.aiSetup",
@@ -1245,7 +1364,7 @@
     "@vscode/test-electron": "^3.1.0",
     "eslint": "^10.0.0",
     "ts-loader": "^9.5.1",
-    "typescript": "^5.6.3",
+    "typescript": "^6.0.0",
     "webpack": "^5.95.0",
     "webpack-cli": "^7.0.0"
   },
@@ -1253,17 +1372,5 @@
     "@kafkajs/confluent-schema-registry": "^4.1.0",
     "aws-msk-iam-sasl-signer-js": "^1.0.3",
     "kafkajs": "^2.2.4"
-  },
-  "keywords": [
-    "kafka",
-    "apache kafka",
-    "msk",
-    "confluent",
-    "consumer lag",
-    "ai",
-    "claude",
-    "gpt",
-    "gemini",
-    "ollama"
-  ]
+  }
 }

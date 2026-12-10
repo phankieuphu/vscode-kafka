@@ -1,23 +1,59 @@
-# vscode-kafka
+<div align="center">
+  <img src="resources/icon.png" alt="Kafka Manager Logo" width="84" height="84" />
+  <h1>Kafka Manager for VS Code</h1>
+  <p><strong>The free, open-source Apache Kafka IDE — right inside VS Code.</strong></p>
+  <p>Zero Docker. Zero Java. Zero context switching. Cluster health dashboard, live tail, JSONPath/Regex filtering, Message Diff, DLQ Replay, Schema Registry Explorer, Lag Sparklines, and read-only BYOK / Local AI.</p>
 
-Manage Apache Kafka clusters directly from VS Code: connect to one or more clusters, browse topics and partitions, inspect consumer groups and their lag, produce messages, and tail live traffic — all from a sidebar tree and a message-browser panel.
+  <p>
+    <a href="https://marketplace.visualstudio.com/items?itemName=PatrickPhan.kafka-manager"><img src="https://img.shields.io/visual-studio-marketplace/v/PatrickPhan.kafka-manager?style=flat-square&color=007acc&label=VS%20Code%20Marketplace" alt="VS Code Marketplace Version" /></a>
+    <a href="https://marketplace.visualstudio.com/items?itemName=PatrickPhan.kafka-manager"><img src="https://img.shields.io/visual-studio-marketplace/i/PatrickPhan.kafka-manager?style=flat-square&color=2ea44f&label=Installs" alt="Installs" /></a>
+    <a href="https://github.com/phankieuphu/vscode-kafka/actions"><img src="https://img.shields.io/github/actions/workflow/status/phankieuphu/vscode-kafka/ci.yml?style=flat-square&label=CI" alt="CI Status" /></a>
+    <a href="https://github.com/phankieuphu/vscode-kafka/blob/master/LICENSE"><img src="https://img.shields.io/github/license/phankieuphu/vscode-kafka?style=flat-square&color=blue" alt="MIT License" /></a>
+    <a href="https://github.com/phankieuphu/vscode-kafka/stargazers"><img src="https://img.shields.io/github/stars/phankieuphu/vscode-kafka?style=flat-square&color=e3b341" alt="GitHub Stars" /></a>
+  </p>
 
-![Cluster dashboard](docs/images/dashboard.png)
+  <p>
+    <a href="vscode:extension/PatrickPhan.kafka-manager"><strong>⚡ Install in VS Code</strong></a> ·
+    <a href="#features">Features</a> ·
+    <a href="#why-kafka-manager">Comparison</a> ·
+    <a href="#ai-assistance">Kafka AI</a> ·
+    <a href="#connecting-to-secured-and-remote-clusters">MSK / Confluent / Aiven</a>
+  </p>
+
+  <br />
+
+  ![Kafka Manager Demo](docs/images/demo.gif)
+</div>
+
+---
+
+## Why Kafka Manager?
+
+Most Kafka GUIs either require running a separate heavy JVM/Docker app, lock core debugging tools behind a paid plan, or force you to leave your editor. **Kafka Manager** gives you a full Kafka IDE natively inside VS Code — **100% free & MIT open source**.
+
+| Capability | **Kafka Manager** | Conduktor | Kafka UI / AKHQ | Offset Explorer | `kcat` |
+| --- | :---: | :---: | :---: | :---: | :---: |
+| **Native inside VS Code** | ✅ | ❌ | ❌ | ❌ | Terminal |
+| **100% Free & Open Source (MIT)** | ✅ | Freemium | ✅ | Free (non-commercial) | ✅ |
+| **Zero Docker / Zero JVM required** | ✅ | ❌ | ❌ | ❌ (JVM) | ✅ |
+| **Live Tail + JSONPath / Regex Filter** | ✅ | ✅ | Partial | Basic | CLI |
+| **Side-by-Side Message Diff & DLQ Replay** | ✅ | Paid | ❌ | ❌ | ❌ |
+| **Schema Registry Explorer & Version Diff** | ✅ | ✅ | ✅ | Basic | ❌ |
+| **Lag Trend Sparklines & Alerts** | ✅ | ✅ | Partial | ❌ | ❌ |
+| **AWS MSK IAM / Confluent / Aiven mTLS** | ✅ | ✅ | Config YAML | Manual | Flags |
+| **Built-in BYOK / Local AI (Claude, GPT, Ollama)** | ✅ | ❌ | ❌ | ❌ | ❌ |
 
 ## Features
 
-- **Cluster dashboard** — click the dashboard icon on a connected cluster (or run **Kafka: Open Cluster Dashboard**, or click the Kafka item in the status bar) for a one-page health view: an issues banner with links to the affected topics and groups, broker/topic/partition/group counts, under-replicated and offline partitions, total consumer lag, per-broker leader distribution, and sortable, filterable topic and consumer-group tables. Optional auto-refresh every 10/30/60 seconds; if refreshes keep failing, the last good data stays on screen, marked stale.
-- **Cluster explorer** — a "Kafka" activity bar view lists your configured clusters with their connection state. Topics show a green/yellow/red health dot with details on hover. The cluster context menu can open the dashboard, create a topic, copy the bootstrap servers, set a Schema Registry, show ACLs, rename or remove the cluster.
-- **Guided setup** — a welcome view on first run, and a two-step **Add Cluster** input that checks every broker is `host:port` and connects right away.
-- **Topic panel** — click a topic for three tabs. **Messages**: read from the newest or oldest offset, a specific offset or a point in time, on all partitions or one; page with **Load older** / **Load newer**; or live-tail new ones (with pause). Filter what's loaded, or **Search topic** to scan up to 100k messages per partition for text in the key, value or headers (with progress and Cancel). Inspect a message's key, headers, pretty-printed JSON, schema and size; copy it, load it into the produce form, or **copy as a kcat command**. **Export…** saves what's shown as JSON or NDJSON. **Partitions**: leader, replicas, ISR, health and offsets per partition, and **Add partitions…**. **Configuration**: edit settings inline (with a confirmation diff before saving) or reset them to the default.
-- **Schema Registry decoding** — set a Schema Registry on a cluster (**Configure Schema Registry…**) and Avro, Protobuf and JSON Schema payloads in the Confluent wire format are decoded automatically, showing the schema id and subject. Key and value format pickers also offer String, JSON, Hex and Base64. Produce can encode a JSON value with a subject's latest schema.
-- **Produce** — send a message with an optional key, target partition and headers; JSON values are checked as you type (Ctrl/Cmd+Enter sends). Use `{{uuid}}`, `{{now}}`, `{{nowMs}}`, `{{random.int}}` and `{{seq}}` in the key, value and headers; send ×N with an optional delay for quick load tests; save the form as a **template** per topic. **From file…** sends every record of a JSON array or NDJSON file (exports can be replayed as-is) with a progress bar.
-- **Lag alerts** — **Watch Lag…** on a consumer group (or in its panel) sets a threshold. While the cluster is connected its lag is checked in the background (`kafka.lagAlertIntervalSeconds`); you get one notification when it crosses the threshold and a status bar warning until it recovers.
+- **Cluster dashboard** — one-page health view with an issues banner linking directly to affected topics and groups, broker/topic/partition/group counts, under-replicated and offline partitions, total consumer lag, per-broker leader distribution, and sortable, filterable topic and consumer-group tables. Optional auto-refresh every 10/30/60s with stale-data fallback on refresh failure.
+- **Cluster explorer** — a dedicated "Kafka" activity bar view with green/yellow/red topic health dots, **Pin Topics & Consumer Groups** to the top of the tree, **Show/Hide Internal Topics (`__consumer_offsets`, etc.)**, and quick cluster actions (Dashboard, Create Topic, Edit Bootstrap Servers, Copy Bootstrap Servers, Schema Registry, ACLs, Rename, Remove).
+- **Topic panel (Messages, Partitions, Config)** — browse from newest/oldest, a specific offset, or a timestamp; page older/newer; or **live-tail** with pause. Filter loaded messages by **Substring, Regex, or JSONPath** (e.g. `$.status == "FAILED"`), **Search topic** across up to 100k messages/partition, compare any two messages with **Side-by-Side Message Diff**, **Replay DLQ messages** to another topic with tracking headers, export JSON/NDJSON, or **copy as a `kcat` command**. Manage partitions and edit topic configs inline with a confirmation diff.
+- **Schema Registry Explorer & decoding** — automatic Avro, Protobuf, and JSON Schema decoding in the Confluent wire format, plus a full **Schema Registry panel** to browse subjects, inspect versions & compatibility, view **version diffs**, and delete/register schemas. Produce can encode JSON payloads using a subject's latest schema.
+- **Consumer group panel & Lag Trend Sparklines** — view group state, members, assigned partitions, an inline **Lag Trend Sparkline**, and per-partition lag. **Watch Lag…** monitors lag in the background with status bar warnings and notifications. **Reset Offsets…** supports earliest, latest, timestamp, or shift-by-N with a dry-run preview before applying.
 - **Dev mode (auto-detect issues)** — run **Kafka: Toggle Dev Mode** (or set `kafka.devMode.enabled`) and every connected cluster is scanned in the background for common problems: no controller, offline or under-replicated partitions, consumer groups with lag but no running consumers, committed offsets already deleted by retention or past the end of a recreated topic, offsets left for deleted topics, rebalances that don't finish, lag that keeps growing, messages landing in dead-letter topics (`.dlq`, `-dlt`, `ordersDLT`…) and near-identical topic names that are usually typos. New issues are logged to the Kafka Manager output and notified; the status bar shows the count, and **Kafka: Show Detected Issues** lists them with what they usually mean — pick one to open its topic or group. No AI is involved; **Diagnose with AI** is offered when AI is set up.
-- **Brokers and ACLs** — the **Brokers** node lists each broker with its leader/replica counts; click one (or a broker row on the dashboard) for its settings and their source. **ACLs** shows a read-only list filterable by principal, resource and type.
-- **Consumer group panel** — state, members with their assigned partitions, and lag per partition (counting only retained messages when nothing is committed, and never negative). **Reset Offsets…** moves a topic to earliest, latest, a timestamp, or shifts by N, with a preview of partitions changed and messages skipped or replayed; it's blocked while the group has active members.
-- **Topic management** — create and delete topics from the tree's context menu.
-- **Kafka AI** — ask about your clusters in plain language with **Claude, GPT, Gemini**, OpenRouter, Mistral, Groq, DeepSeek, xAI, Azure OpenAI, a local **Ollama** / LM Studio model, or GitHub Copilot. Explain connection failures, lag alerts, topic and broker configs, messages and decode errors; infer a schema; get a dashboard health summary. Read-only, and secrets never leave VS Code. See [AI assistance](#ai-assistance).
+- **Produce & Replay** — send messages with keys, target partitions, headers, live JSON validation (`Ctrl/Cmd+Enter`), dynamic variables (`{{uuid}}`, `{{now}}`, `{{nowMs}}`, `{{random.int}}`, `{{seq}}`), send ×N with delay, reusable **templates**, and batch replay **From file…** (JSON array or NDJSON).
+- **Brokers & ACL management** — inspect broker configs and leader/replica distribution; view, filter, **create, and delete ACLs** directly from VS Code.
+- **Kafka AI (BYOK, Local, or Copilot)** — ask about your clusters in plain English using **Claude, GPT, Gemini**, OpenRouter, Mistral, Groq, DeepSeek, xAI, Azure OpenAI, local **Ollama / LM Studio**, or GitHub Copilot. Diagnose lag spikes, connection errors, risky configs, and decode failures; infer Avro/JSON schemas; and get one-click dashboard health summaries. **Read-only by design — secrets never leave VS Code.** See [AI assistance](#ai-assistance).
 
 ## Screenshots
 
@@ -145,7 +181,7 @@ When a connection fails, the error includes a hint about the likely cause. Commo
 * `kafka.lagAlertIntervalSeconds`: how often watched groups are checked (default 60, minimum 10).
 * `kafka.ai.enabled`: turn every AI feature on or off (default on; always off in untrusted workspaces).
 * `kafka.ai.provider`: `auto` (default), `anthropic`, `openai`, `gemini`, `openrouter`, `vscode`, `azureOpenai`, `mistral`, `xai`, `deepseek`, `groq`, `ollama`, `lmstudio` or `custom`. User settings only.
-* `kafka.ai.model`: model id for the provider (e.g. `claude-sonnet-5-5`, `gpt-5.5`, `gemini-flash-latest`, `llama3.2`); empty for the provider's recommended model.
+* `kafka.ai.model`: model id for the provider (e.g. `claude-sonnet-4-5`, `gpt-4o`, `gemini-2.5-flash`, `llama3.2`); empty for the provider's recommended model.
 * `kafka.ai.baseUrl`: endpoint override (required for Azure OpenAI and custom servers). `https://`, or `http://` to localhost only. User settings only.
 * `kafka.ai.maxOutputTokens`: longest answer requested from API-key providers (default 2048).
 * `kafka.ai.includeMessagePayloads`: send message keys, headers and values, truncated (default off).
@@ -167,6 +203,15 @@ When a connection fails, the error includes a hint about the likely cause. Commo
 ## Release Notes
 
 See [CHANGELOG.md](CHANGELOG.md) for the full history.
+
+### 0.5.0
+
+- **Schema Registry Explorer & Version Diff** — dedicated panel to browse subjects, inspect versions & compatibility, diff schema versions side-by-side, and manage schemas.
+- **Regex & JSONPath Message Filtering + Side-by-Side Message Diff** — filter loaded messages with substring, Regex, or JSONPath expressions (`$.status == "FAILED"`), and compare any two messages inline.
+- **DLQ Replay** — replay single or multiple messages from a dead-letter topic to any target topic with tracking headers.
+- **Lag Trend Sparklines** — inline SVG lag sparkline in the Consumer Group panel showing recent lag history.
+- **ACL Create & Delete** — create and delete Kafka ACL rules directly from the ACLs panel.
+- **Explorer & Workflow Upgrades** — Pin Topics & Consumer Groups, Toggle Internal Topics (`__consumer_offsets`), Edit Bootstrap Servers, plus major security, concurrency, accessibility, and UI polish across every panel.
 
 ### 0.4.0
 

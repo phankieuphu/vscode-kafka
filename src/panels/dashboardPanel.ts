@@ -1,7 +1,8 @@
 import * as vscode from "vscode";
 import { describeError, ClusterManager } from "../kafka/clusterManager";
 import { listIssues } from "../kafka/dashboard";
-import { ClusterConfig } from "../kafka/types";
+import { ClusterConfig, ClusterOverview } from "../kafka/types";
+import { formatClusterReport } from "../growth/incidentReport";
 import { BrokerPanel } from "./brokerPanel";
 import { watchCluster } from "./clusterWatch";
 import { GroupPanel } from "./groupPanel";
@@ -13,7 +14,9 @@ import { openAssistant } from "../ai/open";
 import { runInline } from "../ai/inline";
 
 type WebviewInMessage =
+  | { command: "ready" }
   | { command: "refresh" }
+  | { command: "copyReport" }
   | { command: "connect" }
   | { command: "showOutput" }
   | { command: "openTopic"; topic: string }
@@ -47,6 +50,7 @@ export class DashboardPanel {
   private readonly subscriptions: vscode.Disposable[] = [];
   private disposed = false;
   private loading = false;
+  private lastOverview: ClusterOverview | undefined;
   /** The AI summary, kept for this panel session so reopening it doesn't call the model again. */
   private summary: { html: string; meta: string } | undefined;
   private summarizing: vscode.CancellationTokenSource | undefined;
@@ -68,7 +72,6 @@ export class DashboardPanel {
 
     const instance = new DashboardPanel(panel, manager, cluster);
     DashboardPanel.panels.set(cluster.id, instance);
-    void instance.postAi();
   }
 
   private constructor(
@@ -81,6 +84,9 @@ export class DashboardPanel {
 
     this.subscriptions.push(
       this.panel.webview.onDidReceiveMessage((message: WebviewInMessage) => this.handleMessage(message)),
+      this.panel.onDidChangeViewState(() => {
+        this.post({ command: "visibility", visible: this.panel.visible });
+      }),
       this.panel.onDidDispose(() => this.dispose()),
       watchCluster(manager, cluster.id, {
         onStatus: (status) => {
@@ -98,9 +104,6 @@ export class DashboardPanel {
       }),
       onDidChangeAiAvailability(() => void this.postAi())
     );
-
-    this.postConnection();
-    this.load();
   }
 
   private async postAi(): Promise<void> {
@@ -109,6 +112,9 @@ export class DashboardPanel {
 
   /** Streams a short health summary into the AI card. Never automatic: only on the button. */
   private async summarize(refresh: boolean): Promise<void> {
+    if (!DashboardPanel.state) {
+      return;
+    }
     if (this.summary && !refresh) {
       this.post({ command: "aiSummary", html: this.summary.html, meta: this.summary.meta, done: true });
       return;
@@ -125,7 +131,7 @@ export class DashboardPanel {
     this.post({ command: "aiSummary", html: "", done: false });
     try {
       const result = await runInline(
-        DashboardPanel.state!,
+        DashboardPanel.state,
         this.manager,
         { task: "dashboard-summary", prompt: "", clusterId: this.cluster.id },
         {
@@ -159,8 +165,19 @@ export class DashboardPanel {
 
   private async handleMessage(message: WebviewInMessage): Promise<void> {
     switch (message.command) {
+      case "ready":
+        void this.postAi();
+        this.postConnection();
+        await this.load();
+        break;
       case "refresh":
         await this.load();
+        break;
+      case "copyReport":
+        if (this.lastOverview) {
+          await vscode.env.clipboard.writeText(formatClusterReport(this.cluster.name, this.lastOverview));
+          vscode.window.setStatusBarMessage("Cluster report copied as Markdown", 3000);
+        }
         break;
       case "connect":
         try {
@@ -202,6 +219,7 @@ export class DashboardPanel {
     this.post({ command: "loading", value: true });
     try {
       const overview = await this.manager.getClusterOverview(this.cluster);
+      this.lastOverview = overview;
       const issues = listIssues(overview);
       this.post({ command: "overview", overview, issues, at: new Date().toLocaleTimeString() });
       healthEmitter.fire({ clusterId: this.cluster.id, issues: issues.length });
@@ -274,6 +292,7 @@ ${markdownCss}
       </select>
       <button class="secondary" id="aiSummaryBtn" hidden title="Ask the AI model for a short health summary of this cluster">${sparkleIcon}AI summary</button>
       <button class="secondary" id="askAiBtn" hidden title="Open the Kafka AI chat for this cluster">${sparkleIcon}Ask AI</button>
+      <button class="secondary" id="copyReportBtn" title="Copy cluster health report as Markdown (for Slack, Jira, or GitHub)">Copy Report</button>
       <button id="refreshBtn">${icons.refresh}Refresh</button>
     </div>
   </header>
@@ -440,7 +459,7 @@ ${sharedScript}
       const crit = issues.some((i) => i.level === 'crit');
       const shown = issues.slice(0, 6).map((i) => {
         const label = '<span class="lvl-' + i.level + '">' + (i.level === 'crit' ? 'Critical' : 'Warning') + '</span> ';
-        const link = i.name ? '<a class="link" data-open="' + i.kind + '" data-name="' + esc(i.name) + '">' + esc(i.name) + '</a>' : '';
+        const link = i.name ? '<a class="link" tabindex="0" role="button" data-open="' + i.kind + '" data-name="' + esc(i.name) + '">' + esc(i.name) + '</a>' : '';
         return '<span>' + label + (i.kind === 'group' ? link + ' ' + esc(i.text) : esc(i.text) + ' ' + link) + '</span>';
       }).join('');
       const more = issues.length > 6 ? '<span class="muted">+' + (issues.length - 6) + ' more</span>' : '';
@@ -565,9 +584,16 @@ ${sharedScript}
       if (failed && !state.overview) $('skeleton').hidden = true;
     }
 
+    let panelVisible = true;
     function startTimer() {
       if (timer) clearInterval(timer);
-      timer = state.autoRefresh > 0 ? setInterval(() => vscode.postMessage({ command: 'refresh' }), state.autoRefresh * 1000) : null;
+      timer = state.autoRefresh > 0 && panelVisible
+        ? setInterval(() => {
+            if (panelVisible && !document.hidden && state.connection === 'connected') {
+              vscode.postMessage({ command: 'refresh' });
+            }
+          }, state.autoRefresh * 1000)
+        : null;
     }
 
     function setAutoRefresh(seconds) {
@@ -622,10 +648,12 @@ ${sharedScript}
       if (e.key !== 'Enter' && e.key !== ' ') return;
       if (e.target.matches('tr.link')) { e.preventDefault(); openRow(e.target); }
       else if (e.target.matches('th[data-key]')) { e.preventDefault(); sortBy(e.target); }
+      else if (e.target.matches('[data-open]')) { e.preventDefault(); e.target.click(); }
     });
 
     const refresh = () => vscode.postMessage({ command: 'refresh' });
     $('refreshBtn').addEventListener('click', refresh);
+    $('copyReportBtn').addEventListener('click', () => vscode.postMessage({ command: 'copyReport' }));
     $('retryBtn').addEventListener('click', () => { state.failures = 0; startTimer(); refresh(); });
     $('connectBtn').addEventListener('click', () => vscode.postMessage({ command: 'connect' }));
     $('discOutputBtn').addEventListener('click', () => vscode.postMessage({ command: 'showOutput' }));
@@ -651,6 +679,7 @@ ${sharedScript}
     $('askAiBtn').addEventListener('click', () => vscode.postMessage({ command: 'askAi' }));
 
     $('autoRefresh').value = String(state.autoRefresh);
+    $('progress').setAttribute('aria-hidden', 'true');
     startTimer();
 
     window.addEventListener('message', (event) => {
@@ -660,8 +689,13 @@ ${sharedScript}
           renderConnection(message.status, message.error, message.name, message.brokers);
           renderAll();
           break;
+        case 'visibility':
+          panelVisible = !!message.visible;
+          startTimer();
+          break;
         case 'loading':
           $('progress').classList.toggle('active', message.value);
+          $('progress').setAttribute('aria-hidden', String(!message.value));
           $('refreshBtn').disabled = message.value;
           break;
         case 'overview':
@@ -669,7 +703,7 @@ ${sharedScript}
           state.issues = message.issues;
           state.updatedAt = message.at;
           state.failures = 0;
-          if (!timer && state.autoRefresh > 0) startTimer();
+          if (!timer && state.autoRefresh > 0 && panelVisible) startTimer();
           setStale(false);
           renderAll();
           break;
@@ -688,6 +722,7 @@ ${sharedScript}
           break;
       }
     });
+    vscode.postMessage({ command: 'ready' });
   </script>
 </body>
 </html>`;

@@ -89,7 +89,11 @@ export class BrokerPanel {
         await this.load();
         break;
       case "connect":
-        await this.manager.connect(this.cluster).catch(() => undefined);
+        try {
+          await this.manager.connect(this.cluster);
+        } catch (error) {
+          this.post({ command: "status", text: `Couldn't connect: ${describeError(error)}`, error: true });
+        }
         break;
     }
   }

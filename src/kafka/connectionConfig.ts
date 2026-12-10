@@ -63,7 +63,7 @@ function buildSsl(cluster: ClusterConfig): ConnectionOptions | boolean | undefin
     return undefined;
   }
   const options = typeof cluster.ssl === "object" ? cluster.ssl : {};
-  if (!options.caFile && !options.certFile && options.rejectUnauthorized !== false) {
+  if (!options.caFile && !options.certFile && !options.keyFile && options.rejectUnauthorized !== false) {
     return true;
   }
   const ssl: ConnectionOptions = {
@@ -140,6 +140,12 @@ export function buildKafkaConfig(cluster: ClusterConfig, password?: string): Kaf
 
 function parseBroker(broker: string): { host: string; port: number } {
   const i = broker.lastIndexOf(":");
+  if (i === -1 || (broker.startsWith("[") && broker.endsWith("]"))) {
+    return {
+      host: broker.replace(/^\[|\]$/g, "").toLowerCase(),
+      port: NaN,
+    };
+  }
   return {
     host: broker.slice(0, i).replace(/^\[|\]$/g, "").toLowerCase(),
     port: Number(broker.slice(i + 1)),

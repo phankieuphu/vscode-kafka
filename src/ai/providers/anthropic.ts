@@ -28,11 +28,23 @@ function toAnthropic(message: AiMessage): { role: "user" | "assistant"; content:
 
 /** The Messages API request body for `request`. */
 export function anthropicBody(model: string, request: AiRequest): Record<string, unknown> {
+  const messages: Array<{ role: "user" | "assistant"; content: AnthropicBlock[] }> = [];
+  for (const mapped of request.messages.map(toAnthropic)) {
+    if (mapped.content.length === 0) {
+      continue;
+    }
+    const prev = messages[messages.length - 1];
+    if (prev && prev.role === mapped.role) {
+      prev.content.push(...mapped.content);
+    } else {
+      messages.push(mapped);
+    }
+  }
   const body: Record<string, unknown> = {
     model,
     max_tokens: request.maxOutputTokens ?? DEFAULT_MAX_OUTPUT,
     system: request.system,
-    messages: request.messages.map(toAnthropic).filter((m) => m.content.length > 0),
+    messages,
     stream: true,
   };
   if (request.tools?.length) {
