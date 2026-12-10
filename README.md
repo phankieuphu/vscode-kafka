@@ -204,6 +204,11 @@ When a connection fails, the error includes a hint about the likely cause. Commo
 
 See [CHANGELOG.md](CHANGELOG.md) for the full history.
 
+### 0.6.0
+
+- **Dev Mode (Auto-Detect Issues)** — opt-in background scanner (`kafka.devMode.enabled` / **Kafka: Toggle Dev Mode**) that automatically flags missing controllers, offline/under-replicated partitions, lagging groups with no consumers, offsets lost to retention or past the end of recreated topics, stuck rebalances, growing lag, DLQ traffic, and typo'd topic names — with status bar count, **Kafka: Show Detected Issues**, and one-click **Diagnose with AI**.
+- **Copy Incident Report (Markdown)** on Dashboard and Consumer Group panels, plus `.vscode/extensions.json` team recommendations and Open VSX Registry support (Cursor / Windsurf / VSCodium).
+
 ### 0.5.0
 
 - **Schema Registry Explorer & Version Diff** — dedicated panel to browse subjects, inspect versions & compatibility, diff schema versions side-by-side, and manage schemas.
