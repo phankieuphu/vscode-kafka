@@ -1,7 +1,8 @@
 import * as vscode from "vscode";
 import { describeError, ClusterManager } from "../kafka/clusterManager";
 import { listIssues } from "../kafka/dashboard";
-import { ClusterConfig } from "../kafka/types";
+import { ClusterConfig, ClusterOverview } from "../kafka/types";
+import { formatClusterReport } from "../growth/incidentReport";
 import { BrokerPanel } from "./brokerPanel";
 import { watchCluster } from "./clusterWatch";
 import { GroupPanel } from "./groupPanel";
@@ -15,6 +16,7 @@ import { runInline } from "../ai/inline";
 type WebviewInMessage =
   | { command: "ready" }
   | { command: "refresh" }
+  | { command: "copyReport" }
   | { command: "connect" }
   | { command: "showOutput" }
   | { command: "openTopic"; topic: string }
@@ -48,6 +50,7 @@ export class DashboardPanel {
   private readonly subscriptions: vscode.Disposable[] = [];
   private disposed = false;
   private loading = false;
+  private lastOverview: ClusterOverview | undefined;
   /** The AI summary, kept for this panel session so reopening it doesn't call the model again. */
   private summary: { html: string; meta: string } | undefined;
   private summarizing: vscode.CancellationTokenSource | undefined;
@@ -170,6 +173,12 @@ export class DashboardPanel {
       case "refresh":
         await this.load();
         break;
+      case "copyReport":
+        if (this.lastOverview) {
+          await vscode.env.clipboard.writeText(formatClusterReport(this.cluster.name, this.lastOverview));
+          vscode.window.setStatusBarMessage("Cluster report copied as Markdown", 3000);
+        }
+        break;
       case "connect":
         try {
           await this.manager.connect(this.cluster);
@@ -210,6 +219,7 @@ export class DashboardPanel {
     this.post({ command: "loading", value: true });
     try {
       const overview = await this.manager.getClusterOverview(this.cluster);
+      this.lastOverview = overview;
       const issues = listIssues(overview);
       this.post({ command: "overview", overview, issues, at: new Date().toLocaleTimeString() });
       healthEmitter.fire({ clusterId: this.cluster.id, issues: issues.length });
@@ -282,6 +292,7 @@ ${markdownCss}
       </select>
       <button class="secondary" id="aiSummaryBtn" hidden title="Ask the AI model for a short health summary of this cluster">${sparkleIcon}AI summary</button>
       <button class="secondary" id="askAiBtn" hidden title="Open the Kafka AI chat for this cluster">${sparkleIcon}Ask AI</button>
+      <button class="secondary" id="copyReportBtn" title="Copy cluster health report as Markdown (for Slack, Jira, or GitHub)">Copy Report</button>
       <button id="refreshBtn">${icons.refresh}Refresh</button>
     </div>
   </header>
@@ -642,6 +653,7 @@ ${sharedScript}
 
     const refresh = () => vscode.postMessage({ command: 'refresh' });
     $('refreshBtn').addEventListener('click', refresh);
+    $('copyReportBtn').addEventListener('click', () => vscode.postMessage({ command: 'copyReport' }));
     $('retryBtn').addEventListener('click', () => { state.failures = 0; startTimer(); refresh(); });
     $('connectBtn').addEventListener('click', () => vscode.postMessage({ command: 'connect' }));
     $('discOutputBtn').addEventListener('click', () => vscode.postMessage({ command: 'showOutput' }));

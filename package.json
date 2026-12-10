@@ -1,11 +1,19 @@
 {
   "name": "kafka-manager",
   "displayName": "Kafka Manager",
-  "description": "Manage Apache Kafka clusters from VS Code: browse topics and partitions, inspect consumer groups and lag, produce/tail messages, and explain problems with AI (Claude, GPT, Gemini, Ollama or Copilot).",
+  "description": "Free, open-source Kafka IDE in VS Code: Cluster Dashboard, live tail, JSONPath/Regex filter, Message Diff, DLQ Replay, Schema Registry Explorer, Lag Sparklines & BYOK AI (Claude, GPT, Gemini, Ollama, Copilot).",
   "publisher": "PatrickPhan",
   "version": "0.5.0",
   "icon": "resources/icon.png",
+  "galleryBanner": {
+    "color": "#1e1e1e",
+    "theme": "dark"
+  },
   "license": "MIT",
+  "homepage": "https://github.com/phankieuphu/vscode-kafka#readme",
+  "bugs": {
+    "url": "https://github.com/phankieuphu/vscode-kafka/issues"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/phankieuphu/vscode-kafka.git"
@@ -17,6 +25,24 @@
     "Other",
     "AI",
     "Chat"
+  ],
+  "keywords": [
+    "kafka",
+    "apache kafka",
+    "kafka ui",
+    "kafka client",
+    "schema registry",
+    "avro",
+    "protobuf",
+    "consumer lag",
+    "jsonpath",
+    "dlq",
+    "kcat",
+    "confluent",
+    "aws msk",
+    "redpanda",
+    "aiven",
+    "ai"
   ],
   "activationEvents": [],
   "main": "./dist/extension.js",
