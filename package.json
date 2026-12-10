@@ -3,7 +3,7 @@
   "displayName": "Kafka Manager",
   "description": "Free, open-source Kafka IDE in VS Code: Cluster Dashboard, live tail, JSONPath/Regex filter, Message Diff, DLQ Replay, Schema Registry Explorer, Lag Sparklines & BYOK AI (Claude, GPT, Gemini, Ollama, Copilot).",
   "publisher": "PatrickPhan",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "icon": "resources/icon.png",
   "galleryBanner": {
     "color": "#1e1e1e",
