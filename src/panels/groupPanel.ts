@@ -1,7 +1,8 @@
 import * as vscode from "vscode";
 import { describeError, ClusterManager } from "../kafka/clusterManager";
 import { planReset } from "../kafka/offsets";
-import { ClusterConfig, GroupOffsetEntry, ResetSpec } from "../kafka/types";
+import { ClusterConfig, GroupDetails, GroupOffsetEntry, ResetSpec } from "../kafka/types";
+import { formatGroupReport } from "../growth/incidentReport";
 import {
   disconnectedBannerCss,
   disconnectedBannerHtml,
@@ -26,6 +27,7 @@ import { openAssistant } from "../ai/open";
 type WebviewInMessage =
   | { command: "ready" }
   | { command: "refresh" }
+  | { command: "copyReport" }
   | { command: "connect" }
   | { command: "watchLag" }
   | { command: "openTopic"; topic: string }
@@ -54,6 +56,7 @@ export class GroupPanel {
   private readonly panel: vscode.WebviewPanel;
   private readonly subscriptions: vscode.Disposable[] = [];
   private disposed = false;
+  private lastDetails: GroupDetails | undefined;
   private offsets: GroupOffsetEntry[] = [];
   private readonly localHistory: Array<{ at: number; total: string }> = [];
 
@@ -126,6 +129,14 @@ export class GroupPanel {
       case "refresh":
         await this.load();
         break;
+      case "copyReport":
+        if (this.lastDetails) {
+          await vscode.env.clipboard.writeText(
+            formatGroupReport(this.cluster.name, this.lastDetails, this.offsets),
+          );
+          vscode.window.setStatusBarMessage("Consumer group report copied as Markdown", 3000);
+        }
+        break;
       case "connect":
         try {
           await this.manager.connect(this.cluster);
@@ -187,6 +198,7 @@ export class GroupPanel {
         this.manager.getGroupDetails(this.cluster, this.groupId),
         this.manager.fetchGroupOffsets(this.cluster, this.groupId),
       ]);
+      this.lastDetails = details;
       this.offsets = offsets;
       const totalLag = offsets.reduce((sum, o) => sum + BigInt(o.lag), 0n);
       this.localHistory.push({ at: Date.now(), total: totalLag.toString() });
@@ -399,6 +411,7 @@ ${disconnectedBannerHtml()}
           <option value="30">30s</option>
           <option value="60">60s</option>
         </select>
+        <button class="secondary" id="copyReportBtn" title="Copy consumer group lag report as Markdown (for Slack, Jira, or GitHub)">Copy Report</button>
         <button class="secondary" id="refreshBtn">${icons.refresh}Refresh</button>
         <button class="secondary" id="askAiBtn" hidden title="Explain this group's lag with AI">${sparkleIcon}Ask AI</button>
         <button class="secondary" id="watchBtn" title="Get a notification when this group's lag passes a threshold">Watch Lag…</button>
@@ -675,6 +688,7 @@ ${disconnectedBannerScript}
     }
 
     $('refreshBtn').addEventListener('click', () => vscode.postMessage({ command: 'refresh' }));
+    $('copyReportBtn').addEventListener('click', () => vscode.postMessage({ command: 'copyReport' }));
     $('autoRefresh').addEventListener('change', (e) => { state.autoRefresh = Number(e.target.value); persist(); startTimer(); });
     $('deleteBtn').addEventListener('click', () => vscode.postMessage({ command: 'deleteGroup' }));
     $('watchBtn').addEventListener('click', () => vscode.postMessage({ command: 'watchLag' }));

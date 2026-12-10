@@ -29,6 +29,8 @@ import { initAiKeys } from "./ai/keys";
 import { isAiReady, registerAiAvailability } from "./ai/model";
 import { registerKafkaTools } from "./ai/lmTools";
 import { lagAiHooks, registerAiCommands } from "./ai/commands";
+import { recordSuccessfulConnection } from "./growth/reviewPrompt";
+import { maybePromptTeamRecommend } from "./growth/teamRecommend";
 
 const EDIT_SECURITY = "Edit Connection Security";
 const EXPLAIN_WITH_AI = "Explain with AI";
@@ -98,6 +100,11 @@ export function activate(context: vscode.ExtensionContext): void {
     { dispose: disposeAiOutputChannel },
     new KafkaStatusBar(manager),
     lagMonitor,
+    manager.onDidChangeStatus((id) => {
+      if (manager.getStatus(id) === "connected") {
+        void recordSuccessfulConnection(context.globalState);
+      }
+    }),
     vscode.window.registerTreeDataProvider("kafkaExplorer", treeProvider),
 
     vscode.commands.registerCommand("kafka-manager.refresh", () =>
@@ -241,6 +248,9 @@ export function activate(context: vscode.ExtensionContext): void {
       } catch (error) {
         vscode.window.showErrorMessage(`Couldn't save the cluster: ${describeError(error)}`);
         return;
+      }
+      if (source === "workspace") {
+        void maybePromptTeamRecommend();
       }
       treeProvider.refresh();
       try {
