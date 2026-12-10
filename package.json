@@ -324,6 +324,11 @@
           "group": "navigation@3"
         },
         {
+          "command": "kafka-manager.toggleInternalTopics",
+          "when": "view == kafkaExplorer",
+          "group": "8_view@1"
+        },
+        {
           "command": "kafka-manager.aiSetup",
           "when": "view == kafkaExplorer",
           "group": "9_ai@1"
@@ -351,18 +356,33 @@
           "group": "inline@1"
         },
         {
+          "command": "kafka-manager.toggleInternalTopics",
+          "when": "view == kafkaExplorer && viewItem == kafkaTopicsFolder",
+          "group": "2_view@1"
+        },
+        {
           "command": "kafka-manager.viewTopic",
-          "when": "view == kafkaExplorer && viewItem == kafkaTopic",
+          "when": "view == kafkaExplorer && viewItem =~ /^kafkaTopic(-pinned)?$/",
           "group": "inline@1"
         },
         {
           "command": "kafka-manager.produceMessage",
-          "when": "view == kafkaExplorer && viewItem == kafkaTopic",
+          "when": "view == kafkaExplorer && viewItem =~ /^kafkaTopic(-pinned)?$/",
           "group": "inline@2"
         },
         {
-          "command": "kafka-manager.deleteTopic",
+          "command": "kafka-manager.pinTopic",
           "when": "view == kafkaExplorer && viewItem == kafkaTopic",
+          "group": "2_pin@1"
+        },
+        {
+          "command": "kafka-manager.unpinTopic",
+          "when": "view == kafkaExplorer && viewItem == kafkaTopic-pinned",
+          "group": "2_pin@1"
+        },
+        {
+          "command": "kafka-manager.deleteTopic",
+          "when": "view == kafkaExplorer && viewItem =~ /^kafkaTopic(-pinned)?$/",
           "group": "1_modification"
         },
         {
@@ -372,18 +392,28 @@
         },
         {
           "command": "kafka-manager.viewConsumerGroup",
-          "when": "view == kafkaExplorer && viewItem =~ /^kafkaGroup(-watched)?$/",
+          "when": "view == kafkaExplorer && viewItem =~ /^kafkaGroup(-watched)?(-pinned)?$/",
           "group": "inline@1"
         },
         {
           "command": "kafka-manager.resetGroupOffsets",
-          "when": "view == kafkaExplorer && viewItem =~ /^kafkaGroup(-watched)?$/",
+          "when": "view == kafkaExplorer && viewItem =~ /^kafkaGroup(-watched)?(-pinned)?$/",
           "group": "1_modification"
         },
         {
           "command": "kafka-manager.deleteConsumerGroup",
-          "when": "view == kafkaExplorer && viewItem =~ /^kafkaGroup(-watched)?$/",
+          "when": "view == kafkaExplorer && viewItem =~ /^kafkaGroup(-watched)?(-pinned)?$/",
           "group": "1_modification"
+        },
+        {
+          "command": "kafka-manager.pinGroup",
+          "when": "view == kafkaExplorer && viewItem =~ /^kafkaGroup(-watched)?$/",
+          "group": "2_pin@1"
+        },
+        {
+          "command": "kafka-manager.unpinGroup",
+          "when": "view == kafkaExplorer && viewItem =~ /^kafkaGroup(-watched)?-pinned$/",
+          "group": "2_pin@1"
         },
         {
           "command": "kafka-manager.editGroupOffset",
@@ -404,6 +434,11 @@
           "command": "kafka-manager.updateClusterName",
           "when": "view == kafkaExplorer && viewItem =~ /^kafkaCluster-/",
           "group": "1_actions@3"
+        },
+        {
+          "command": "kafka-manager.editClusterBrokers",
+          "when": "view == kafkaExplorer && viewItem =~ /^kafkaCluster-/",
+          "group": "1_actions@3b"
         },
         {
           "command": "kafka-manager.editClusterSecurity",
@@ -442,18 +477,23 @@
         },
         {
           "command": "kafka-manager.watchGroupLag",
-          "when": "view == kafkaExplorer && viewItem =~ /^kafkaGroup(-watched)?$/",
+          "when": "view == kafkaExplorer && viewItem =~ /^kafkaGroup(-watched)?(-pinned)?$/",
           "group": "2_watch@1"
         },
         {
           "command": "kafka-manager.unwatchGroupLag",
-          "when": "view == kafkaExplorer && viewItem == kafkaGroup-watched",
+          "when": "view == kafkaExplorer && viewItem =~ /^kafkaGroup-watched(-pinned)?$/",
           "group": "2_watch@2"
         },
         {
           "command": "kafka-manager.configureSchemaRegistry",
           "when": "view == kafkaExplorer && viewItem =~ /^kafkaCluster-/",
           "group": "1_actions@5"
+        },
+        {
+          "command": "kafka-manager.openSchemaRegistry",
+          "when": "view == kafkaExplorer && viewItem == kafkaSchemaRegistry",
+          "group": "inline@1"
         },
         {
           "command": "kafka-manager.viewAcls",
@@ -487,12 +527,12 @@
         },
         {
           "command": "kafka-manager.explainLagWithAi",
-          "when": "view == kafkaExplorer && viewItem =~ /^kafkaGroup(-watched)?$/ && kafka-manager.aiEnabled",
+          "when": "view == kafkaExplorer && viewItem =~ /^kafkaGroup(-watched)?(-pinned)?$/ && kafka-manager.aiEnabled",
           "group": "4_ai@1"
         },
         {
           "command": "kafka-manager.explainTopicWithAi",
-          "when": "view == kafkaExplorer && viewItem == kafkaTopic && kafka-manager.aiEnabled",
+          "when": "view == kafkaExplorer && viewItem =~ /^kafkaTopic(-pinned)?$/ && kafka-manager.aiEnabled",
           "group": "4_ai@1"
         },
         {
@@ -531,6 +571,22 @@
           "when": "false"
         },
         {
+          "command": "kafka-manager.pinTopic",
+          "when": "false"
+        },
+        {
+          "command": "kafka-manager.unpinTopic",
+          "when": "false"
+        },
+        {
+          "command": "kafka-manager.pinGroup",
+          "when": "false"
+        },
+        {
+          "command": "kafka-manager.unpinGroup",
+          "when": "false"
+        },
+        {
           "command": "kafka-manager.deleteConsumerGroup",
           "when": "false"
         },
@@ -552,6 +608,10 @@
         },
         {
           "command": "kafka-manager.updateClusterName",
+          "when": "false"
+        },
+        {
+          "command": "kafka-manager.editClusterBrokers",
           "when": "false"
         },
         {
@@ -584,6 +644,10 @@
         },
         {
           "command": "kafka-manager.configureSchemaRegistry",
+          "when": "false"
+        },
+        {
+          "command": "kafka-manager.openSchemaRegistry",
           "when": "false"
         },
         {
@@ -763,6 +827,41 @@
       {
         "command": "kafka-manager.configureSchemaRegistry",
         "title": "Kafka: Configure Schema Registry…"
+      },
+      {
+        "command": "kafka-manager.openSchemaRegistry",
+        "title": "Kafka: Open Schema Registry",
+        "icon": "$(symbol-interface)"
+      },
+      {
+        "command": "kafka-manager.editClusterBrokers",
+        "title": "Kafka: Edit Bootstrap Servers…",
+        "icon": "$(server)"
+      },
+      {
+        "command": "kafka-manager.toggleInternalTopics",
+        "title": "Kafka: Toggle Internal Topics (__*)",
+        "icon": "$(eye)"
+      },
+      {
+        "command": "kafka-manager.pinTopic",
+        "title": "Kafka: Pin Topic",
+        "icon": "$(pin)"
+      },
+      {
+        "command": "kafka-manager.unpinTopic",
+        "title": "Kafka: Unpin Topic",
+        "icon": "$(pinned)"
+      },
+      {
+        "command": "kafka-manager.pinGroup",
+        "title": "Kafka: Pin Consumer Group",
+        "icon": "$(pin)"
+      },
+      {
+        "command": "kafka-manager.unpinGroup",
+        "title": "Kafka: Unpin Consumer Group",
+        "icon": "$(pinned)"
       },
       {
         "command": "kafka-manager.aiSetup",

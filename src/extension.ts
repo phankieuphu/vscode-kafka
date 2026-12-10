@@ -19,6 +19,7 @@ import { GroupPanel } from "./panels/groupPanel";
 import { DashboardPanel } from "./panels/dashboardPanel";
 import { BrokerPanel } from "./panels/brokerPanel";
 import { AclPanel } from "./panels/aclPanel";
+import { SchemaRegistryPanel } from "./panels/schemaRegistryPanel";
 import { parseBrokers, validateBrokers } from "./kafka/brokers";
 import { KafkaStatusBar } from "./statusBar";
 import { registerAiContext } from "./ai/settings";
@@ -31,10 +32,29 @@ import { lagAiHooks, registerAiCommands } from "./ai/commands";
 
 const EDIT_SECURITY = "Edit Connection Security";
 const EXPLAIN_WITH_AI = "Explain with AI";
+const VALID_TOPIC_NAME = /^[a-zA-Z0-9._-]+$/;
+
+function validateTopicName(name: string): string | undefined {
+  const trimmed = name.trim();
+  if (!trimmed) {
+    return "Enter a topic name";
+  }
+  if (trimmed === "." || trimmed === "..") {
+    return 'Topic name cannot be "." or ".."';
+  }
+  if (trimmed.length > 249) {
+    return "Topic name cannot exceed 249 characters";
+  }
+  if (!VALID_TOPIC_NAME.test(trimmed)) {
+    return "Use only letters, numbers, '.', '_' and '-'";
+  }
+  return undefined;
+}
 
 export function activate(context: vscode.ExtensionContext): void {
   const manager = new ClusterManager(context.secrets);
   const treeProvider = new KafkaTreeProvider(manager);
+  treeProvider.setStorage(context.globalState);
   TopicPanel.setStorage(context.globalState);
   DashboardPanel.setState(context.globalState);
 
@@ -67,9 +87,11 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   const lagMonitor: LagMonitor = new LagMonitor(manager, lagAiHooks(context, manager, () => lagMonitor));
+  GroupPanel.setHistoryProvider((clusterId, groupId) => lagMonitor.getHistory(clusterId, groupId));
 
   context.subscriptions.push(
     manager,
+    treeProvider,
     initAiKeys(context.secrets),
     registerAiContext(),
     registerAiAvailability(),
@@ -81,6 +103,81 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("kafka-manager.refresh", () =>
       treeProvider.refresh(),
     ),
+
+    vscode.commands.registerCommand("kafka-manager.toggleInternalTopics", () => {
+      const shown = treeProvider.toggleInternalTopics();
+      vscode.window.setStatusBarMessage(
+        shown ? "Showing internal Kafka topics (__*)" : "Hiding internal Kafka topics",
+        3000,
+      );
+    }),
+
+    vscode.commands.registerCommand("kafka-manager.pinTopic", async (item?: TopicTreeItem) => {
+      if (item?.cluster && item.topic) {
+        await treeProvider.setPinned("topic", item.cluster.id, item.topic.name, true);
+      }
+    }),
+
+    vscode.commands.registerCommand("kafka-manager.unpinTopic", async (item?: TopicTreeItem) => {
+      if (item?.cluster && item.topic) {
+        await treeProvider.setPinned("topic", item.cluster.id, item.topic.name, false);
+      }
+    }),
+
+    vscode.commands.registerCommand("kafka-manager.pinGroup", async (item?: GroupTreeItem) => {
+      if (item?.cluster && item.group) {
+        await treeProvider.setPinned("group", item.cluster.id, item.group.groupId, true);
+      }
+    }),
+
+    vscode.commands.registerCommand("kafka-manager.unpinGroup", async (item?: GroupTreeItem) => {
+      if (item?.cluster && item.group) {
+        await treeProvider.setPinned("group", item.cluster.id, item.group.groupId, false);
+      }
+    }),
+
+    vscode.commands.registerCommand("kafka-manager.openSchemaRegistry", (item?: { cluster: ClusterConfig }) => {
+      if (!item?.cluster) {
+        return;
+      }
+      const current = manager.getCluster(item.cluster.id) ?? item.cluster;
+      if (!current.schemaRegistry) {
+        vscode.window.showInformationMessage(`"${current.name}" has no Schema Registry configured.`);
+        return;
+      }
+      SchemaRegistryPanel.createOrShow(manager, current);
+    }),
+
+    vscode.commands.registerCommand("kafka-manager.editClusterBrokers", async (item?: ClusterTreeItem) => {
+      if (!item?.cluster) {
+        return;
+      }
+      const current = manager.getCluster(item.cluster.id);
+      if (!current) {
+        return;
+      }
+      const input = await vscode.window.showInputBox({
+        title: `Edit Bootstrap Servers — ${current.name}`,
+        prompt: "Bootstrap servers as host:port, comma-separated",
+        value: current.brokers.join(", "),
+        ignoreFocusOut: true,
+        validateInput: validateBrokers,
+      });
+      if (!input) {
+        return;
+      }
+      const brokers = parseBrokers(input);
+      try {
+        await manager.updateClusterBrokers(current.id, brokers);
+        treeProvider.refresh();
+      } catch (error) {
+        await showConnectFailure(
+          { ...current, brokers },
+          error,
+          `Saved brokers, but couldn't reconnect to "${current.name}"`,
+        );
+      }
+    }),
 
     vscode.commands.registerCommand("kafka-manager.addCluster", async () => {
       const canShare = !!vscode.workspace.workspaceFolders?.length && vscode.workspace.isTrusted;
@@ -214,12 +311,22 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand(
       "kafka-manager.updateClusterName",
       async (item: ClusterTreeItem) => {
+        const others = new Set(
+          manager
+            .getClusters()
+            .filter((c) => c.id !== item.cluster.id)
+            .map((c) => c.name),
+        );
         const name = await vscode.window.showInputBox({
           title: "Rename Kafka Cluster",
           prompt: "Name shown in the Clusters view",
           value: item.cluster.name,
           validateInput: (v) =>
-            v.trim().length === 0 ? "Enter a name" : undefined,
+            v.trim().length === 0
+              ? "Enter a name"
+              : others.has(v.trim())
+                ? `A cluster named “${v.trim()}” already exists`
+                : undefined,
         });
         if (!name || name.trim() === item.cluster.name) {
           return;
@@ -283,6 +390,7 @@ export function activate(context: vscode.ExtensionContext): void {
         const cluster = item.cluster;
         const topic = await vscode.window.showInputBox({
           prompt: "New topic name",
+          validateInput: validateTopicName,
         });
         if (!topic) {
           return;
@@ -320,12 +428,12 @@ export function activate(context: vscode.ExtensionContext): void {
         try {
           await manager.createTopic(
             cluster,
-            topic,
+            topic.trim(),
             Number(partitionsInput),
             Number(replicationInput),
             settings,
           );
-          vscode.window.showInformationMessage(`Topic "${topic}" created.`);
+          vscode.window.showInformationMessage(`Topic "${topic.trim()}" created.`);
           treeProvider.refresh();
         } catch (error) {
           manager.log(
@@ -351,6 +459,7 @@ export function activate(context: vscode.ExtensionContext): void {
         }
         try {
           await manager.deleteTopic(item.cluster, item.topic.name);
+          TopicPanel.closeFor(item.cluster.id, item.topic.name);
           treeProvider.refresh();
         } catch (error) {
           vscode.window.showErrorMessage(
@@ -370,7 +479,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand(
       "kafka-manager.produceMessage",
       (item: TopicTreeItem) => {
-        TopicPanel.createOrShow(manager, item.cluster, item.topic.name);
+        TopicPanel.createOrShow(manager, item.cluster, item.topic.name, { focusProduce: true });
       },
     ),
 
@@ -387,6 +496,7 @@ export function activate(context: vscode.ExtensionContext): void {
         }
         try {
           await manager.deleteConsumerGroup(item.cluster, item.group.groupId);
+          GroupPanel.closeFor(item.cluster.id, item.group.groupId);
           treeProvider.refresh();
         } catch (error) {
           vscode.window.showErrorMessage(

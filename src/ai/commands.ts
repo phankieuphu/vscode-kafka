@@ -90,16 +90,28 @@ export function registerAiCommands(context: vscode.ExtensionContext, manager: Cl
     vscode.commands.registerCommand("kafka-manager.explainErrorWithAi", (item: ClusterArg) =>
       ask(item?.cluster, { task: "explain-error", prompt: "", label: `Why did ${item?.cluster.name ?? "the connection"} fail?` }),
     ),
-    vscode.commands.registerCommand("kafka-manager.explainLagWithAi", (item: GroupArg) =>
-      ask(item.cluster, { task: "lag", prompt: "", label: `Explain the lag of ${item.group.groupId}`, target: { group: item.group.groupId } }),
-    ),
-    vscode.commands.registerCommand("kafka-manager.explainTopicWithAi", (item: TopicArg) =>
-      ask(item.cluster, { task: "topic", prompt: "", label: `Explain topic ${item.topic.name}`, target: { topic: item.topic.name } }),
-    ),
-    vscode.commands.registerCommand("kafka-manager.explainBrokerWithAi", (item: BrokerArg) =>
-      ask(item.cluster, { task: "broker-config", prompt: "", label: `Explain broker ${item.broker.nodeId}`, target: { brokerId: item.broker.nodeId } }),
-    ),
-    vscode.commands.registerCommand("kafka-manager.analyzeLag", async (item: GroupArg) => {
+    vscode.commands.registerCommand("kafka-manager.explainLagWithAi", (item?: GroupArg) => {
+      if (!item?.cluster || !item.group) {
+        return;
+      }
+      return ask(item.cluster, { task: "lag", prompt: "", label: `Explain the lag of ${item.group.groupId}`, target: { group: item.group.groupId } });
+    }),
+    vscode.commands.registerCommand("kafka-manager.explainTopicWithAi", (item?: TopicArg) => {
+      if (!item?.cluster || !item.topic) {
+        return;
+      }
+      return ask(item.cluster, { task: "topic", prompt: "", label: `Explain topic ${item.topic.name}`, target: { topic: item.topic.name } });
+    }),
+    vscode.commands.registerCommand("kafka-manager.explainBrokerWithAi", (item?: BrokerArg) => {
+      if (!item?.cluster || !item.broker) {
+        return;
+      }
+      return ask(item.cluster, { task: "broker-config", prompt: "", label: `Explain broker ${item.broker.nodeId}`, target: { brokerId: item.broker.nodeId } });
+    }),
+    vscode.commands.registerCommand("kafka-manager.analyzeLag", async (item?: GroupArg) => {
+      if (!item?.cluster || !item.group) {
+        return;
+      }
       const cluster = manager.getCluster(item.cluster.id) ?? item.cluster;
       const extraSections = await lagAlertSections(manager, monitor, cluster, item.group.groupId);
       AiChatPanel.show(manager, cluster.id, {

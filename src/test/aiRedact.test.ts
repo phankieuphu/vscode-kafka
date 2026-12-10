@@ -72,6 +72,13 @@ suite('redact', () => {
 		assert.ok(masked.includes('host-1:9096'), masked);
 		assert.deepStrictEqual(clusterHosts(scram), ['b-1.prod.abc123.c2.kafka.us-east-1.amazonaws.com', '::1', 'registry.internal']);
 	});
+
+	test('masks advertised broker hostnames and consumer clientHost IPs when maskHosts is on', () => {
+		const text = 'Broker 2 at b-2.internal.kafka.local:9096; consumer on /10.244.1.15';
+		const masked = redact(text, redactionFor([scram], [], true));
+		assert.ok(!masked.includes('b-2.internal.kafka.local'), masked);
+		assert.ok(!masked.includes('10.244.1.15'), masked);
+	});
 });
 
 suite('truncatePayload', () => {

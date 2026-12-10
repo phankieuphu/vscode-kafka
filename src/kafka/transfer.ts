@@ -71,7 +71,7 @@ function toProduceOptions(record: unknown, n: number): ProduceOptions {
     throw new Error(`Record ${n} has no "value".`);
   }
   const options: ProduceOptions = {
-    value: r.value === null ? "" : typeof r.value === "string" ? r.value : JSON.stringify(r.value),
+    value: r.value === null ? null : typeof r.value === "string" ? r.value : JSON.stringify(r.value),
   };
   if (r.key !== undefined && r.key !== null) {
     options.key = typeof r.key === "string" ? r.key : JSON.stringify(r.key);

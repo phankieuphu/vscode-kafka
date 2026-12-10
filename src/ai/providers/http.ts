@@ -49,6 +49,9 @@ export function retryAfterMs(value: string | null | undefined): number | undefin
 }
 
 function sleep(ms: number, token: CancellationLike): Promise<void> {
+  if (token.isCancellationRequested) {
+    return Promise.resolve();
+  }
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
       listener.dispose();
@@ -56,22 +59,32 @@ function sleep(ms: number, token: CancellationLike): Promise<void> {
     }, ms);
     const listener = token.onCancellationRequested(() => {
       clearTimeout(timer);
+      listener.dispose();
       resolve();
     });
   });
 }
 
-/** Aborts on cancellation, or if no response starts within `timeoutMs` (a streaming answer may then take as long as it needs). */
+/** Aborts on cancellation, or if no response starts within `timeoutMs` (or stream idles past `idleMs`). */
 function linkCancellation(
   token: CancellationLike,
   timeoutMs: number,
-): { signal: AbortSignal; responded(): void; dispose(): void; timedOut(): boolean } {
+): { signal: AbortSignal; responded(): void; touch(idleMs?: number): void; dispose(): void; timedOut(): boolean } {
   const controller = new AbortController();
   let timedOut = false;
-  const timer = setTimeout(() => {
+  let timer: NodeJS.Timeout | undefined = setTimeout(() => {
     timedOut = true;
     controller.abort();
   }, timeoutMs);
+  const reset = (ms: number) => {
+    if (timer) {
+      clearTimeout(timer);
+    }
+    timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, ms);
+  };
   const listener = token.onCancellationRequested(() => controller.abort());
   if (token.isCancellationRequested) {
     controller.abort();
@@ -79,9 +92,18 @@ function linkCancellation(
   return {
     signal: controller.signal,
     timedOut: () => timedOut,
-    responded: () => clearTimeout(timer),
+    responded: () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+    },
+    touch: (idleMs = timeoutMs) => reset(idleMs),
     dispose: () => {
-      clearTimeout(timer);
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
       listener.dispose();
     },
   };
@@ -169,7 +191,7 @@ async function send(
   body: unknown,
   providerLabel: string,
   token: CancellationLike,
-): Promise<{ response: Awaited<ReturnType<FetchLike>>; done(): void }> {
+): Promise<{ response: Awaited<ReturnType<FetchLike>>; touch(idleMs?: number): void; timedOut(): boolean; done(): void }> {
   // Retrying is safe: it happens before any of the answer has been read.
   for (let attempt = 1; ; attempt++) {
     try {
@@ -205,7 +227,7 @@ async function sendOnce(
   providerLabel: string,
   token: CancellationLike,
   attempt: number,
-): Promise<{ response: Awaited<ReturnType<FetchLike>>; done(): void }> {
+): Promise<{ response: Awaited<ReturnType<FetchLike>>; touch(idleMs?: number): void; timedOut(): boolean; done(): void }> {
   const link = linkCancellation(token, REQUEST_TIMEOUT_MS);
   let response: Awaited<ReturnType<FetchLike>>;
   try {
@@ -232,7 +254,31 @@ async function sendOnce(
     }
     throw error;
   }
-  return { response, done: () => link.dispose() };
+  return { response, touch: link.touch, timedOut: link.timedOut, done: () => link.dispose() };
+}
+
+async function readJsonBody<T>(
+  response: Awaited<ReturnType<FetchLike>>,
+  url: string,
+  providerLabel: string,
+  token: CancellationLike,
+  timedOut: () => boolean,
+  invalidMessage: string,
+): Promise<T> {
+  let text: string;
+  try {
+    text = await response.text();
+  } catch (error) {
+    if (token.isCancellationRequested) {
+      throw new AiProviderError("Cancelled.", "cancelled");
+    }
+    throw networkError(error, url, providerLabel, timedOut());
+  }
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new AiProviderError(invalidMessage, "other");
+  }
 }
 
 export async function getJson<T>(
@@ -241,11 +287,16 @@ export async function getJson<T>(
   providerLabel: string,
   token: CancellationLike,
 ): Promise<T> {
-  const { response, done } = await send("GET", url, headers, undefined, providerLabel, token);
+  const { response, timedOut, done } = await send("GET", url, headers, undefined, providerLabel, token);
   try {
-    return JSON.parse(await response.text()) as T;
-  } catch {
-    throw new AiProviderError(`${providerLabel} sent a response that isn't JSON. Check the endpoint URL.`, "other");
+    return await readJsonBody<T>(
+      response,
+      url,
+      providerLabel,
+      token,
+      timedOut,
+      `${providerLabel} sent a response that isn't JSON. Check the endpoint URL.`,
+    );
   } finally {
     done();
   }
@@ -258,11 +309,16 @@ export async function postJson<T>(
   providerLabel: string,
   token: CancellationLike,
 ): Promise<T> {
-  const { response, done } = await send("POST", url, headers, body, providerLabel, token);
+  const { response, timedOut, done } = await send("POST", url, headers, body, providerLabel, token);
   try {
-    return JSON.parse(await response.text()) as T;
-  } catch {
-    throw new AiProviderError(`${providerLabel} sent a response that isn't JSON.`, "other");
+    return await readJsonBody<T>(
+      response,
+      url,
+      providerLabel,
+      token,
+      timedOut,
+      `${providerLabel} sent a response that isn't JSON.`,
+    );
   } finally {
     done();
   }
@@ -276,12 +332,14 @@ export async function* postSse(
   providerLabel: string,
   token: CancellationLike,
 ): AsyncGenerator<SseEvent> {
-  const { response, done } = await send("POST", url, { accept: "text/event-stream", ...headers }, body, providerLabel, token);
+  const { response, touch, timedOut, done } = await send("POST", url, { accept: "text/event-stream", ...headers }, body, providerLabel, token);
   try {
     if (!response.body) {
       throw new AiProviderError(`${providerLabel} sent an empty response.`, "other");
     }
+    touch(REQUEST_TIMEOUT_MS);
     for await (const event of parseSse(response.body)) {
+      touch(REQUEST_TIMEOUT_MS);
       if (token.isCancellationRequested) {
         return;
       }
@@ -294,7 +352,7 @@ export async function* postSse(
     if (error instanceof AiProviderError) {
       throw error;
     }
-    throw networkError(error, url, providerLabel, false);
+    throw networkError(error, url, providerLabel, timedOut());
   } finally {
     done();
   }

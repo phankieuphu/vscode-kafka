@@ -53,7 +53,7 @@ export const PROVIDERS: readonly ProviderInfo[] = [
     keyUrl: "https://console.anthropic.com/settings/keys",
     keyPattern: /^sk-ant-/,
     keyHint: "sk-ant-",
-    fallbackModel: "claude-sonnet-5-5",
+    fallbackModel: "claude-sonnet-4-5",
     defaultInputTokens: 200_000,
   },
   {
@@ -68,7 +68,7 @@ export const PROVIDERS: readonly ProviderInfo[] = [
     keyUrl: "https://platform.openai.com/api-keys",
     keyPattern: /^sk-(?!ant-|or-)/,
     keyHint: "sk-",
-    fallbackModel: "gpt-5.5",
+    fallbackModel: "gpt-4o",
     defaultInputTokens: 128_000,
   },
   {
@@ -98,7 +98,7 @@ export const PROVIDERS: readonly ProviderInfo[] = [
     keyUrl: "https://openrouter.ai/settings/keys",
     keyPattern: /^sk-or-/,
     keyHint: "sk-or-",
-    fallbackModel: "anthropic/claude-sonnet-5.5",
+    fallbackModel: "anthropic/claude-sonnet-4.5",
     defaultInputTokens: 128_000,
   },
   {

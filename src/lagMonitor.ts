@@ -98,10 +98,8 @@ export class LagMonitor implements vscode.Disposable {
           void this.check();
         }
       }),
-      manager.onDidChangeStatus((id) => {
-        if (manager.getStatus(id) === "connected") {
-          void this.check();
-        }
+      manager.onDidChangeStatus(() => {
+        void this.check();
       }),
     ];
     this.schedule();

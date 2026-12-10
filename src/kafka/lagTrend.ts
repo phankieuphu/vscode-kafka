@@ -62,7 +62,8 @@ export function classifyTrend(totals: bigint[]): LagTrend {
   if (peak === 0n) {
     return "flat";
   }
-  const tolerance = peak / 20n; // 5%
+  const pct = peak / 20n; // 5%
+  const tolerance = pct > 2n ? pct : 2n;
   const swing = peak - floor;
   const diff = last > first ? last - first : first - last;
   if (diff <= tolerance && swing <= tolerance * 2n) {
@@ -173,7 +174,14 @@ export function analyzeLag(samples: LagSample[], group?: GroupState): { trend: L
   }
 
   if (trend === "spiky") {
-    findings.push({ kind: "producer-burst", text: "Lag spiked and is coming back down: most likely a producer burst the consumers are now working through." });
+    const peak = samples.reduce((m, s) => (s.total > m ? s.total : m), 0n);
+    const comingDown = latest && latest.total < peak;
+    findings.push({
+      kind: "producer-burst",
+      text: comingDown
+        ? "Lag spiked and is coming back down: most likely a producer burst the consumers are now working through."
+        : "Lag is fluctuating unevenly across readings: traffic may be bursty or consumers may be stalling intermittently.",
+    });
   } else if (trend === "growing" && !findings.some((f) => f.kind === "consumer-down" || f.kind === "stuck-partition")) {
     findings.push({ kind: "falling-behind", text: "Lag grows across readings while consumers still make progress: they consume slower than producers write. Add consumers (up to the partition count) or speed up processing." });
   } else if (trend === "draining") {
