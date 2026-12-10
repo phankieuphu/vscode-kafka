@@ -6,6 +6,26 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-10
+
+### Added
+
+- **Schema Registry Explorer & Editor**: browse subjects and version history, inspect compatibility, diff two schema versions in VS Code's Diff Editor, register new Avro/JSON/Protobuf schemas, and delete subjects (#79)
+- **Regex & JSONPath message filtering and Message Diff** in the Topic panel: filter loaded messages by substring, regular expression, or JSONPath expressions (e.g. `$.order.status == "FAILED"`, `$.amount > 100`), and compare two messages side by side in VS Code's Diff Editor (#79)
+- **DLQ Replay**: replay a single message or all filtered messages from one topic to another on the same cluster while preserving keys and headers (#79)
+- **Lag trend sparkline** in the Consumer Group panel, plus auto-refresh, sortable partition lag columns, and direct topic cross-navigation (#79)
+- **ACL management**: create and delete ACLs directly from the ACL panel with modal confirmation (#79)
+- **Pin favorite Topics & Consumer Groups** to the top of the Explorer tree, **toggle internal topics (`__*`)**, and **Edit Bootstrap Servers…** from the cluster context menu (#79)
+- **Topic panel UX upgrades**: resizable detail pane splitter, Tombstone (`null` value) produce toggle, Raw/Pretty view toggle, Copy Key and Copy Headers links, and pre-filled timestamp filter (#79)
+- **Kafka AI chat UX**: smart auto-scroll that respects manual scrolling during streaming, and one-click Copy buttons on rendered code blocks (#79)
+
+### Fixed
+
+- **Security**: prevent AI API key validation from sending a new key to another provider's custom `baseUrl`, and extend `kafka.ai.maskHosts` to mask advertised broker hostnames and consumer `clientHost` IPs (#79)
+- **AI providers**: send `max_tokens` for OpenAI-compatible providers, fix `fallbackModel` IDs, merge consecutive same-role turns for Anthropic and Gemini, preserve Gemini `functionCall`/`functionResponse` IDs, add SSE idle timeouts, clean up OpenRouter OAuth loopback server/timers, and guard disposed setup pickers (#79)
+- **Kafka backend**: deduplicate concurrent `connect()` calls and guard against `disconnect()`/`forget()` races, serialize config-change reloads, commit offsets reliably in `createConsumerGroup()`, tolerate deleted topics in `fetchGroupOffsets()`, await temporary consumer cleanup in `browse()`, preserve `null` tombstones on batch import, and include header names in message search (#79)
+- **Webview & Explorer**: add `ready` handshake to Dashboard and Group panels, batch high-throughput Live Tail updates, keep the Topic panel status bar visible across all tabs, pause auto-refresh when panels are hidden, clear stale lag alerts on disconnect, dispose tree listeners cleanly, and close open panels when a topic or group is deleted (#79)
+
 ## [0.4.0] - 2026-10-15
 
 ### Added
