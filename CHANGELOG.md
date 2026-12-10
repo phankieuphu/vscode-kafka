@@ -6,6 +6,19 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-10
+
+### Added
+
+- **Copy Incident Report (Markdown)** button on the Cluster Dashboard and Consumer Group panels to export paste-ready health and lag reports for Slack, Jira, or GitHub Issues (#83)
+- **Team extension recommendation**: offer to add Kafka Manager to `.vscode/extensions.json` when saving a cluster to workspace settings (#83)
+- **Marketplace & Open VSX publishing**: upgraded README with animated product demo, dark Marketplace gallery banner, SEO keywords, and Open VSX Registry publishing support for Cursor, Windsurf, and VSCodium (#83)
+- **One-time feedback prompt**: respectful, non-blocking Marketplace review / GitHub star prompt after sustained local usage (#83)
+
+### Fixed
+
+- **Message browser**: re-apply `consumer.seek()` on `GROUP_JOIN` and advance partition range offsets per batch to prevent lost seeks on cold brokers or rebalances (#82)
+
 ## [0.5.0] - 2026-12-10
 
 ### Added
